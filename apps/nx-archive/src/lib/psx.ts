@@ -284,6 +284,10 @@ export async function psxDiscChildren(id: string, reader: SectorReader, tracks: 
 	const gta = models && gtaDisc(filesByPath, async path => {
 		let entries = root;
 		for (const part of path.split('/')) {
+			if (part === '*') {
+				for (const e of entries) if (e.isDirectory) await list(e);
+				return;
+			}
 			const dir = entries.find(e => e.isDirectory && e.name.toLowerCase() === part);
 			if (!dir) return;
 			entries = await list(dir);
@@ -298,7 +302,7 @@ export async function psxDiscChildren(id: string, reader: SectorReader, tracks: 
 		});
 		// Only GTA companion formats outside MODELS need a cross-directory
 		// lookup, and the GTA3 volume label already identifies retail discs.
-		const gtaVolume = /^gta3$/i.test(iso.volumeId);
+		const gtaVolume = /^(gta3|vice_city)$/i.test(iso.volumeId);
 		if (models && !gtaVolume && /^(audio|anim)(\/|$)/i.test(dir.path) &&
 			entries.some(e => /\.(vb|sdt|img)$/i.test(e.name))) await list(models);
 		const dispatch = gtaVolume || filesByPath.has('models/gta3.dir') ? gta : undefined;

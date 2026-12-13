@@ -536,7 +536,9 @@ export async function loadModelAsset(node: Node, previewKind: string, root: Node
 		}
 		case 'dff-model': {
 			const v = await loadDff(node);
-			return asset(v.mesh.lods[0], v.textures, { texturesFound: [v.found, v.wanted], animations: v.animations || undefined }, 'z-up');
+			return asset(v.mesh.lods[0], v.textures, {
+				texturesFound: [v.found, v.wanted], animations: v.animations || undefined, pose: v.pose,
+			}, 'z-up');
 		}
 		case 'fbx-model': {
 			const v = await loadFbxModelView(node, root);
