@@ -91,6 +91,15 @@ describe('container format registry', () => {
 })
 
 describe('buildRootNode dispatch', () => {
+  it('recognizes a renamed 7z and only checks the end header on expansion', async () => {
+    const bytes = new Uint8Array(64)
+    bytes.set([0x37, 0x7a, 0xbc, 0xaf, 0x27, 0x1c])
+    new DataView(bytes.buffer).setBigUint64(12, 1000n, true)
+    const root = await buildRootNode(new Blob([bytes]), 'renamed.data', ctx)
+    expect(root.kind).toBe('7z')
+    await expect(root.getChildren!()).rejects.toThrow('incomplete archive')
+  })
+
   it('routes by extension for a registered format', async () => {
     // A tiny RARC: enough header for the parser to accept, opened by name.
     const bytes = new Uint8Array(0x60)

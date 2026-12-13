@@ -138,6 +138,8 @@ import {
 } from '@tootallnate/z64-audio';
 import { encodeWavBlob } from '@tootallnate/dsp-adpcm';
 import { parseZip, type ZipEntry } from './zip';
+import { isSevenZip } from '@tootallnate/sevenzip';
+import { sevenZipEntries } from './sevenzip';
 import { parseUnityFs, type UnityFsNode } from './unityfs';
 import {
 	parseSerializedFile,
@@ -246,6 +248,7 @@ export type NodeKind =
 	| 'nca'
 	| 'xci-partition'
 	| 'zip'
+	| '7z'
 	| 'sarc'
 	/**
 	 * Virtuos Big File (`.vbf`, magic `SRYK`). Used by the Final
@@ -663,6 +666,7 @@ export const FILE_EXT_FORMATS: Record<string, string> = {
 	ttc: 'TTC',
 	otc: 'OTC',
 	zip: 'ZIP',
+	'7z': '7z',
 	sarc: 'SARC',
 	pack: 'SARC', // common first-party-game SARC alias
 	// `.arc` is claimed by two unrelated formats: GameCube/Wii RARC (Wind
@@ -865,6 +869,7 @@ type SniffedFormat =
 	| 'unityfs'
 	| 'unity-serialized'
 	| 'zip'
+	| '7z'
 	| 'lz4'
 	| 'nro'
 	| 'xci'
@@ -1062,6 +1067,7 @@ async function sniffMagicCheap(blob: Blob): Promise<SniffedFormat | null> {
 		return 'unityfs';
 	}
 	if (head.length >= 12 && (await isUnitySerializedFile(blob, head))) return 'unity-serialized';
+	if (isSevenZip(head)) return '7z';
 	// ZIP local file header is "PK\x03\x04" — match raw bytes since
 	// the trailing two bytes aren't printable.
 	if (head[0] === 0x50 && head[1] === 0x4b && head[2] === 0x03 && head[3] === 0x04) {
@@ -1335,7 +1341,13 @@ const CONTAINER_FORMATS: readonly ContainerFormat[] = [
 		format: 'ZIP',
 		extensions: ['zip'],
 		sniff: ['zip'],
-		build: (a) => makeZipNode(a.id, a.name, a.blob, a.ctx),
+		build: (a) => makeZipNode(a.id, a.name, a.blob, a.ctx, 'zip'),
+	},
+	{
+		format: '7z',
+		extensions: ['7z'],
+		sniff: ['7z'],
+		build: (a) => makeZipNode(a.id, a.name, a.blob, a.ctx, '7z'),
 	},
 	{
 		format: 'LZ4',
@@ -2754,24 +2766,27 @@ async function romfsEntriesToNodes(
 	);
 }
 
-// ----- ZIP -----
+// ----- ZIP / 7z -----
+
+type ArchiveEntry = Pick<ZipEntry, 'name' | 'size' | 'isDirectory' | 'data'>;
 
 function makeZipNode(
 	id: string,
 	name: string,
 	blob: Blob,
 	ctx: ArchiveContext,
+	kind: 'zip' | '7z',
 ): Node {
 	return {
 		id,
 		name,
-		kind: 'zip',
+		kind,
 		isContainer: true,
 		size: blob.size,
-		format: 'ZIP',
+		format: kind === 'zip' ? 'ZIP' : '7z',
 		blob: async () => blob,
 		getChildren: async () => {
-			const zip = await parseZip(blob);
+			const entries = kind === 'zip' ? (await parseZip(blob)).entries : await sevenZipEntries(blob);
 			// Build a tikMap from any `.tik` entries anywhere in the
 			// archive, so an NCA buried inside the ZIP can still
 			// decrypt with its matching titlekey if a sibling
@@ -2780,7 +2795,7 @@ function makeZipNode(
 			// resolve the .tik blobs eagerly here — there are
 			// usually only one or two and they're tiny.
 			const tikInputs = await Promise.all(
-				zip.entries
+				entries
 					.filter(
 						(e) =>
 							!e.isDirectory &&
@@ -2789,7 +2804,7 @@ function makeZipNode(
 					.map(async (e) => [e.name, { data: await e.data() }] as const),
 			);
 			const tikMap = await buildTikMap(tikInputs);
-			return zipEntriesToNodes(id, zip.entries, ctx, tikMap);
+			return zipEntriesToNodes(id, entries, ctx, tikMap);
 		},
 	};
 }
@@ -2806,11 +2821,11 @@ function makeZipNode(
  */
 async function zipEntriesToNodes(
 	parentId: string,
-	entries: ZipEntry[],
+	entries: ArchiveEntry[],
 	ctx: ArchiveContext,
 	tikMap: TikMap,
 ): Promise<Node[]> {
-	type Tree = Map<string, { dir?: Tree; file?: ZipEntry }>;
+	type Tree = Map<string, { dir?: Tree; file?: ArchiveEntry }>;
 	const root: Tree = new Map();
 	for (const entry of entries) {
 		const parts = entry.name.split('/').filter((p) => p.length > 0);
@@ -2923,7 +2938,7 @@ export function splitFileGroups(names: readonly string[]): Map<string, string[]>
  * direct slice of the source blob — zero copy. For DEFLATE entries
  * this triggers a one-shot in-memory inflate.
  */
-function lazyBlobFromZip(entry: ZipEntry): Blob {
+function lazyBlobFromZip(entry: ArchiveEntry): Blob {
 	let cached: Promise<Blob> | null = null;
 	const resolve = () => {
 		if (!cached) cached = entry.data();

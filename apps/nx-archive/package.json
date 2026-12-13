@@ -138,6 +138,7 @@
     "@tootallnate/romfs": "workspace:*",
     "@tootallnate/rvz": "workspace:*",
     "@tootallnate/sarc": "workspace:*",
+    "@tootallnate/sevenzip": "workspace:*",
     "@tootallnate/sead-audio": "workspace:*",
     "@tootallnate/sm64": "workspace:*",
     "@tootallnate/smw": "workspace:*",
