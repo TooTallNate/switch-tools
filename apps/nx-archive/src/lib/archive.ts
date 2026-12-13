@@ -140,6 +140,7 @@ import { encodeWavBlob } from '@tootallnate/dsp-adpcm';
 import { parseZip, type ZipEntry } from './zip';
 import { isSevenZip } from '@tootallnate/sevenzip';
 import { sevenZipEntries } from './sevenzip';
+import { txdNode, pssNode } from './gta3';
 import { parseUnityFs, type UnityFsNode } from './unityfs';
 import {
 	parseSerializedFile,
@@ -249,6 +250,7 @@ export type NodeKind =
 	| 'xci-partition'
 	| 'zip'
 	| '7z'
+	| 'gta3'
 	| 'sarc'
 	/**
 	 * Virtuos Big File (`.vbf`, magic `SRYK`). Used by the Final
@@ -667,6 +669,9 @@ export const FILE_EXT_FORMATS: Record<string, string> = {
 	otc: 'OTC',
 	zip: 'ZIP',
 	'7z': '7z',
+	txd: 'PS2 TXD',
+	pss: 'PS2 PSS',
+	dff: 'DFF',
 	sarc: 'SARC',
 	pack: 'SARC', // common first-party-game SARC alias
 	// `.arc` is claimed by two unrelated formats: GameCube/Wii RARC (Wind
@@ -1337,6 +1342,16 @@ const CONTAINER_FORMATS: readonly ContainerFormat[] = [
 	},
 
 	// --- Generic containers / compression ---
+	{
+		format: 'PS2 TXD',
+		extensions: ['txd'],
+		build: (a) => txdNode(a.id, a.name, a.blob),
+	},
+	{
+		format: 'PS2 PSS',
+		extensions: ['pss'],
+		build: (a) => pssNode(a.id, a.name, a.blob),
+	},
 	{
 		format: 'ZIP',
 		extensions: ['zip'],
@@ -3020,7 +3035,8 @@ function makeLazyBlob(size: number, resolve: () => Promise<Blob>): Blob {
 
 function clampInt(n: number): number {
 	if (!Number.isFinite(n)) return 0;
-	return n | 0;
+	// Disc images routinely cross the signed 32-bit boundary.
+	return Math.trunc(n);
 }
 
 // ----- SARC -----

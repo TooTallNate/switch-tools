@@ -18,6 +18,7 @@ import { loadGoldeneyeLevelView, loadGoldeneyeModelView } from '../goldeneye';
 import { loadZ64ObjectModelView, loadZ64SceneView } from '../z64-objects';
 import { loadSm64ModelView } from '../sm64';
 import { loadFbxModelView } from '../fbx-model';
+import { loadDff } from '../gta3';
 import { loadHeightfieldView, loadHhModelView, loadHhSceneView } from '../hedgehog-model';
 import { GfbmdlPose, colorUvTransform, groupVisibility, materialValues } from '@tootallnate/gfbmdl';
 import { isDummyMch, parseMch } from '@tootallnate/ff8-model';
@@ -115,6 +116,7 @@ export const HEADLESS_MODEL_KINDS = new Set([
 	'kotor-model',
 	'halo-model',
 	'ff7-psx-model',
+	'dff-model',
 	'fbx-model',
 	'hh-model',
 	'hh-scene',
@@ -526,6 +528,10 @@ export async function loadModelAsset(node: Node, previewKind: string, root: Node
 				pose: v.animations[v.defaultAnimation]?.name.replace(/^.*@/, ''),
 				animations: v.animations.length || undefined,
 			}, v.mesh.upAxis);
+		}
+		case 'dff-model': {
+			const v = await loadDff(node);
+			return asset(v.mesh.lods[0], v.textures, { texturesFound: [v.found, v.wanted] }, 'z-up');
 		}
 		case 'fbx-model': {
 			const v = await loadFbxModelView(node, root);

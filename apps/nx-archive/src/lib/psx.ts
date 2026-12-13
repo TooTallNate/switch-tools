@@ -31,6 +31,7 @@ import { decodeXaStream, hasStrVideo, isCookedStr, pcm16ToWav, scanXaStreams } f
 import type { Node } from './archive';
 import { BLOB_FACADE, isBlobFacade, realBlob } from './blob-facade';
 import { detectFf7PsxModel } from './ff7-psx';
+import { gtaDisc } from './gta3';
 
 /** Builds a child node the normal way (injected by archive.ts). */
 export type ChildFor = (id: string, name: string, blob: Blob) => Promise<Node>;
@@ -261,6 +262,10 @@ function looseAudioTracks(id: string, reader: SectorReader, tracks: CdTrack[], e
 /** Children of a disc: its ISO 9660 tree plus any loose CD audio tracks. */
 export async function psxDiscChildren(id: string, reader: SectorReader, tracks: CdTrack[], childFor: ChildFor): Promise<Node[]> {
 	const iso = await parseIso9660(reader);
+	const gta = iso.entries.some(e => /^models\/gta3\.dir$/i.test(e.path))
+		? gtaDisc(new Map(iso.entries.filter(e => !e.isDirectory).map(e =>
+			[e.path.toLowerCase(), new SectorFileBlob(reader, e.lba, false, 0, entryDataSize(e, reader))])))
+		: undefined;
 	type Dir = { dirs: Map<string, Dir>; files: IsoEntry[] };
 	const root: Dir = { dirs: new Map(), files: [] };
 	for (const e of iso.entries) {
@@ -279,7 +284,9 @@ export async function psxDiscChildren(id: string, reader: SectorReader, tracks: 
 	}
 	const build = async (dirId: string, d: Dir): Promise<Node[]> => {
 		const dirs = [...d.dirs.keys()].sort(compareNames).map((n) => directoryNode(`${dirId}/${n}`, n, () => build(`${dirId}/${n}`, d.dirs.get(n)!)));
-		const files = await Promise.all(d.files.sort((a, b) => compareNames(a.name, b.name)).map((e) => fileNode(dirId, reader, e, childFor)));
+		const files = await Promise.all(d.files.sort((a, b) => compareNames(a.name, b.name)).map((e) =>
+			gta?.(`${dirId}/${e.name}`, e.path.toLowerCase(), e.name,
+				new SectorFileBlob(reader, e.lba, false, 0, entryDataSize(e, reader))) ?? fileNode(dirId, reader, e, childFor)));
 		return [...dirs, ...files];
 	};
 	const children = await build(id, root);

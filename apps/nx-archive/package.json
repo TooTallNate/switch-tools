@@ -80,6 +80,8 @@
     "@tootallnate/gb-rom": "workspace:*",
     "@tootallnate/gba-rom": "workspace:*",
     "@tootallnate/gcm": "workspace:*",
+    "@tootallnate/gta3": "workspace:*",
+    "@ffmpeg/core": "0.12.10",
     "@tootallnate/gfbmdl": "workspace:*",
     "@tootallnate/gfmsg": "workspace:*",
     "@tootallnate/gfpak": "workspace:*",

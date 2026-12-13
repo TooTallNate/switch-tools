@@ -35,6 +35,7 @@ const MODEL_KINDS = new Set([
 	'kotor-model',
 	'halo-model',
 	'ff7-psx-model',
+	'dff-model',
 	'fbx-model',
 	'hh-model',
 	'hh-scene',
@@ -93,6 +94,7 @@ const MUSIC_SIZE_BYTES = 1_500_000;
 
 /** Music vs sound effect, from container kind, path and size. */
 export function audioKindFor(previewKind: string, node: Node, path: string): 'music' | 'sound' {
+	if (node.meta?.gtaVoice) return 'sound';
 	if (MUSIC_KINDS.has(previewKind)) return 'music';
 	if (MUSIC_PATH.test(path)) return 'music';
 	if ((node.size ?? 0) >= MUSIC_SIZE_BYTES) return 'music';
@@ -126,6 +128,7 @@ function formatFor(node: Node, previewKind: string): string {
 		'kotor-model': 'KotOR model',
 		'psx-str': 'PlayStation STR',
 		'ff7-psx-model': 'FF7 PSX model',
+		'dff-model': 'RenderWare DFF',
 		'fbx-model': 'FBX model',
 		'hh-model': 'Hedgehog Engine model',
 		'hh-scene': 'Hedgehog Engine stage layout',
@@ -179,6 +182,7 @@ export function classifyNode(node: Node, path: string): Classification {
 	if (FONT_KINDS.has(previewKind)) return media('font');
 	if (IMAGE_KINDS.has(previewKind)) return media('image');
 	if (previewKind === 'hex') {
+		if (node.meta?.gtaCompanion) return { type: 'known', previewKind };
 		// Companion payloads read through their primary file (UE export
 		// bodies / bulk data, Unity resource streams) — not gaps.
 		if (/\.(uexp|ubulk|uptnl|ress|resource)$/i.test(node.name)) return { type: 'known', previewKind };

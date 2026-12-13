@@ -346,6 +346,7 @@ export type PreviewKind =
 	| 'ff7-psx-model'
 	/** Autodesk FBX (binary): meshes, skins, animation stacks. */
 	| 'fbx-model'
+	| 'dff-model'
 	/** Hedgehog Engine `.model` / `.terrain-model` (Sonic Frontiers / Forces pacs). */
 	| 'hh-model'
 	/** Hedgehog Engine material, PXD skeleton or clip: an info page. */
@@ -822,6 +823,7 @@ export function detectPreviewKind(name: string): PreviewKind {
 	if (lower.endsWith('.tim')) return 'psx-tim';
 	if (lower.endsWith('.bcx')) return 'ff7-psx-model';
 	if (lower.endsWith('.fbx')) return 'fbx-model';
+	if (lower.endsWith('.dff')) return 'dff-model';
 	// J3D models. `.bdl` additionally carries a baked display list
 	// (MDL3) that we ignore — the geometry chunks are identical.
 	if (lower.endsWith('.bmd') || lower.endsWith('.bdl')) return 'j3d-model';

@@ -211,6 +211,9 @@ importers:
 
   apps/nx-archive:
     dependencies:
+      '@ffmpeg/core':
+        specifier: 0.12.10
+        version: 0.12.10
       '@fontsource-variable/geist':
         specifier: ^5.2.8
         version: 5.2.8
@@ -406,6 +409,9 @@ importers:
       '@tootallnate/goldeneye':
         specifier: workspace:*
         version: link:../../packages/goldeneye
+      '@tootallnate/gta3':
+        specifier: workspace:*
+        version: link:../../packages/gta3
       '@tootallnate/gx2':
         specifier: workspace:*
         version: link:../../packages/gx2
@@ -1297,6 +1303,19 @@ importers:
       fflate:
         specifier: ^0.8.2
         version: 0.8.2
+    devDependencies:
+      typescript:
+        specifier: ^5.3.3
+        version: 5.9.3
+
+  packages/gta3:
+    dependencies:
+      '@tootallnate/bitmap-font':
+        specifier: workspace:*
+        version: link:../bitmap-font
+      '@tootallnate/ps-adpcm':
+        specifier: workspace:*
+        version: link:../ps-adpcm
     devDependencies:
       typescript:
         specifier: ^5.3.3
@@ -3036,6 +3055,10 @@ packages:
     engines: {node: '>=18'}
     cpu: [x64]
     os: [win32]
+
+  '@ffmpeg/core@0.12.10':
+    resolution: {integrity: sha512-dzNplnn2Nxle2c2i2rrDhqcB19q9cglCkWnoMTDN9Q9l3PvdjZWd1HfSPjCNWc/p8Q3CT+Es9fWOR0UhAeYQZA==}
+    engines: {node: '>=16.x'}
 
   '@floating-ui/core@1.6.0':
     resolution: {integrity: sha512-PcF++MykgmTj3CIyOQbKA/hDzOAiqI3mhuoN44WRCopIs1sgoDoU4oty4Jtqaj/y3oDU6fnVSm4QG0a3t5i0+g==}
@@ -9683,6 +9706,8 @@ snapshots:
 
   '@esbuild/win32-x64@0.27.3':
     optional: true
+
+  '@ffmpeg/core@0.12.10': {}
 
   '@floating-ui/core@1.6.0':
     dependencies:
