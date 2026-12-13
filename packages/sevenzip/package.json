@@ -1,0 +1,18 @@
+{
+  "name": "@tootallnate/sevenzip",
+  "version": "0.0.0",
+  "type": "module",
+  "description": "Lazy 7z archive entries backed by 7-Zip WebAssembly",
+  "main": "dist/index.js",
+  "scripts": {
+    "build": "tsc",
+    "test": "vitest run"
+  },
+  "license": "MIT",
+  "dependencies": {
+    "7z-wasm": "1.2.0"
+  },
+  "devDependencies": {
+    "typescript": "^5.3.3"
+  }
+}
