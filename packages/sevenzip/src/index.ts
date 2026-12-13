@@ -24,6 +24,33 @@ export interface SevenZipSink {
 	finish(): Promise<Blob>;
 }
 
+/**
+ * Read a bounded prefix of a large member for directory probing. The CLI
+ * decompresses sequentially, so unwind the synchronous stdout callback as
+ * soon as enough bytes have arrived. A partial read cannot verify the CRC;
+ * the normal extraction still does so when the member itself is opened.
+ */
+export async function readSevenZipPrefix(source: Blob, path: string, limit: number): Promise<Blob> {
+	if (!Number.isSafeInteger(limit) || limit <= 0) throw new RangeError('Invalid 7z prefix size');
+	const done = new Error('7z prefix complete');
+	const pieces: Blob[] = [];
+	let remaining = limit;
+	try {
+		return await runSevenZip(source, [path], {
+			write(bytes) {
+				const part = new Blob([bytes.subarray(0, remaining) as BlobPart]);
+				pieces.push(part);
+				remaining -= part.size;
+				if (!remaining) throw done;
+			},
+			async finish() { return new Blob(pieces); },
+		});
+	} catch (err) {
+		if (err !== done) throw err;
+		return new Blob(pieces);
+	}
+}
+
 export async function runSevenZip(source: Blob, paths?: string[], sink?: SevenZipSink): Promise<Blob> {
 	const { default: SevenZip } = await import('7z-wasm');
 	const lines: string[] = [];

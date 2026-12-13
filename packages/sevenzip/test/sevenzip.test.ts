@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { parseSevenZip, runSevenZip } from '../src/index';
+import { parseSevenZip, readSevenZipPrefix, runSevenZip } from '../src/index';
 
 // 7zz a test.7z test foo.txt — one solid LZMA2 block and a compressed header.
 const archive = new Blob([Uint8Array.from(atob(
@@ -7,6 +7,11 @@ const archive = new Blob([Uint8Array.from(atob(
 ), (c) => c.charCodeAt(0))]);
 
 describe('7z', () => {
+	it('stops at the requested byte within a solid member', async () => {
+		expect(await (await readSevenZipPrefix(archive, 'foo.txt', 2)).text()).toBe('te');
+		expect(await (await readSevenZipPrefix(archive, 'test/α.txt', 1)).text()).toBe('h');
+	});
+
 	it('lists without extracting and shares solid decoding across concurrent reads', async () => {
 		const run = vi.fn((blob: Blob, paths?: string[]) => runSevenZip(blob, paths));
 		const entries = await parseSevenZip(archive, run);
