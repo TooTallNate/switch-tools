@@ -16,9 +16,15 @@ export function isSevenZip(head: Uint8Array): boolean {
 }
 
 /** Omit paths to list the archive; otherwise return the raw concatenated bytes. */
-export type SevenZipRunner = (source: Blob, paths?: string[]) => Promise<Blob>;
+export type SevenZipRunner = (source: Blob, paths?: string[], size?: number) => Promise<Blob>;
 
-export const runSevenZip: SevenZipRunner = async (source, paths) => {
+/** A sink can spool a large block to disk instead of building an in-memory Blob. */
+export interface SevenZipSink {
+	write(bytes: Uint8Array): void;
+	finish(): Promise<Blob>;
+}
+
+export async function runSevenZip(source: Blob, paths?: string[], sink?: SevenZipSink): Promise<Blob> {
 	const { default: SevenZip } = await import('7z-wasm');
 	const lines: string[] = [];
 	const errors: string[] = [];
@@ -50,7 +56,8 @@ export const runSevenZip: SevenZipRunner = async (source, paths) => {
 				return write(stream, bytes, offset, length, ...rest);
 			}
 			const view = new Uint8Array(bytes.buffer as ArrayBuffer, bytes.byteOffset + offset, length);
-			chunks.push(new Blob([view]));
+			if (sink) sink.write(view);
+			else chunks.push(new Blob([view]));
 			return length;
 		};
 	} else {
@@ -67,10 +74,14 @@ export const runSevenZip: SevenZipRunner = async (source, paths) => {
 	} finally {
 		if (host && host.exitCode !== previous) host.exitCode = previous;
 	}
-	return paths ? new Blob(chunks) : new Blob([lines.join('\n')]);
-};
+	if (!paths) return new Blob([lines.join('\n')]);
+	return sink ? sink.finish() : new Blob(chunks);
+}
 
-export async function parseSevenZip(source: Blob, run = runSevenZip): Promise<SevenZipEntry[]> {
+export async function parseSevenZip(
+	source: Blob,
+	run: SevenZipRunner = (blob, paths) => runSevenZip(blob, paths),
+): Promise<SevenZipEntry[]> {
 	const head = new Uint8Array(await source.slice(0, 32).arrayBuffer());
 	if (!isSevenZip(head)) throw new Error('7z: invalid signature');
 	if (head.length < 32) throw new Error('7z: incomplete start header');
@@ -120,7 +131,7 @@ export async function parseSevenZip(source: Blob, run = runSevenZip): Promise<Se
 				if (fields.get('Encrypted') === '+') throw new Error('7z: encrypted files are unsupported');
 				if (!block.data) {
 					block.data = pending.then(async () => {
-						const bytes = await run(source, block.paths);
+						const bytes = await run(source, block.paths, block.size);
 						if (bytes.size !== block.size) throw new Error(`7z: unexpected size for block ${id}`);
 						return bytes;
 					});

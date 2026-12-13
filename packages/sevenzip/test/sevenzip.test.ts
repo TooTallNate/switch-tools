@@ -8,7 +8,7 @@ const archive = new Blob([Uint8Array.from(atob(
 
 describe('7z', () => {
 	it('lists without extracting and shares solid decoding across concurrent reads', async () => {
-		const run = vi.fn(runSevenZip);
+		const run = vi.fn((blob: Blob, paths?: string[]) => runSevenZip(blob, paths));
 		const entries = await parseSevenZip(archive, run);
 		expect(entries.map((e) => [e.name, e.isDirectory, e.size])).toEqual([
 			['test', true, 0],
@@ -22,7 +22,7 @@ describe('7z', () => {
 	});
 
 	it('reports an incomplete download before loading WASM', async () => {
-		const run = vi.fn(runSevenZip);
+		const run = vi.fn();
 		await expect(parseSevenZip(archive.slice(0, 100), run)).rejects.toThrow('expected at least 184 bytes, got 100');
 		expect(run).not.toHaveBeenCalled();
 	});
