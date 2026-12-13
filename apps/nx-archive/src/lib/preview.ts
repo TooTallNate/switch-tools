@@ -347,6 +347,8 @@ export type PreviewKind =
 	/** Autodesk FBX (binary): meshes, skins, animation stacks. */
 	| 'fbx-model'
 	| 'dff-model'
+	| 'ps2-icon-model'
+	| 'gta-collision'
 	/** Hedgehog Engine `.model` / `.terrain-model` (Sonic Frontiers / Forces pacs). */
 	| 'hh-model'
 	/** Hedgehog Engine material, PXD skeleton or clip: an info page. */
@@ -583,6 +585,10 @@ export function extOf(name: string): string {
  * pane and the media library so both classify files identically.
  */
 export function previewKindForNode(node: Pick<import('./archive').Node, 'name' | 'kind' | 'meta'>): PreviewKind {
+	if (node.meta?.gtaModel) return 'dff-model';
+	if (node.meta?.gtaCollision) return 'gta-collision';
+	if (node.meta?.gtaText) return 'text';
+	if (node.meta?.ps2Icon) return 'ps2-icon-model';
 	// FMOD bank samples carry their bank+sample-index in `meta`.
 	if (node.meta?.fmodSampleIndex !== undefined) return 'fmod-sample-audio';
 	// Unity SerializedFiles (the `CAB-…` files inside a UnityFS

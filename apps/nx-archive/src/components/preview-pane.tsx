@@ -359,7 +359,9 @@ import { applyPose, poseJoints } from "@tootallnate/ff7-psx-model"
 import { strFrameSource } from "~/lib/psx-str-source"
 import { usmMpegFrameSource } from "~/lib/usm-mpeg-source"
 import { FBX_FPS, loadFbxModelView } from "~/lib/fbx-model"
-import { loadDff } from "~/lib/gta3"
+import { loadDff, loadPs2Icon } from "~/lib/gta3"
+import { GtaCollisionPreview } from "./gta-collision-preview"
+import { readCol } from "@tootallnate/gta3"
 import { loadHeightfieldView, loadHhModelView, loadHhSceneView, loadIslandView, type HeightfieldView } from "~/lib/hedgehog-model"
 import { decodeTim } from "@tootallnate/psx-tim"
 import { encodePng } from "~/lib/png"
@@ -2054,7 +2056,10 @@ function FilePreview({
     case "ff7-psx-model":
       return <Ff7PsxModelPreview node={node} root={root} />
     case "dff-model":
-      return <DffPreview node={node} />
+      return <DffPreview key={node.id} node={node} />
+    case "gta-collision":
+    case "ps2-icon-model":
+      return <GtaMeshPreview key={node.id} node={node} />
     case "fbx-model":
       return <FbxModelPreview node={node} root={root} />
     case "hh-model":
@@ -15425,18 +15430,70 @@ function HhModelPreview({ node, root }: { node: Node; root: Node | null }) {
   )
 }
 
+function GtaMeshPreview({ node }: { node: Node }) {
+  const { loading, data, error } = useAsync(async () => {
+    if (node.meta?.ps2Icon) return loadPs2Icon(node)
+    return readCol(new Uint8Array(await (await node.blob!()).arrayBuffer()))
+  }, [node.id])
+  if (loading) return <LoadingFiller label="Reading mesh…" />
+  if (error) return <ErrorFiller error={error} />
+  if (Array.isArray(data)) return <GtaCollisionPreview models={data} />
+  return <MeshViewer mesh={data!.mesh} materialDiffuseTextures={data!.textures} baseName={node.name.replace(/\.ps2icon$/, "")} />
+}
+
+const damageLabels: Record<string, string> = {
+  bonnet: "Hood", boot: "Trunk", bump_front: "Front bumper", bump_rear: "Rear bumper",
+  windscreen: "Windshield", door_lf: "Front left door", door_rf: "Front right door",
+  door_lr: "Rear left door", door_rr: "Rear right door", wing_lf: "Front left fender",
+  wing_rf: "Front right fender", wing_lr: "Rear left fender", wing_rr: "Rear right fender",
+}
+
 function DffPreview({ node }: { node: Node }) {
-  const { loading, data, error } = useAsync(() => loadDff(node), [node.id])
+  const [damaged, setDamaged] = useState<string[]>([])
+  const [extras, setExtras] = useState<string[]>([])
+  const { loading, data, error } = useAsync(() => loadDff(node, { damaged, extras }), [node.id, damaged, extras])
   if (loading) return <LoadingFiller label="Reading RenderWare model…" />
   if (error) return <ErrorFiller error={error} />
-  const { mesh, textures, found, wanted } = data!
+  const { mesh, textures, found, wanted, damageParts, drivers } = data!
   return (
     <div className="flex h-full flex-col">
-      <div className="border-b px-4 py-2 text-sm">
+      <div className="space-y-2 border-b px-4 py-2 text-sm">
         RenderWare DFF · {mesh.lods[0].numVertices.toLocaleString()} vertices · {found}/{wanted} textured materials
+        {damageParts.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            Damage
+            <Button size="sm" variant={damaged.length ? "outline" : "default"} onClick={() => setDamaged([])}>Intact</Button>
+            <Button size="sm" variant={damaged.length === damageParts.length ? "default" : "outline"} onClick={() => setDamaged(damageParts)}>All damaged</Button>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button size="sm" variant="outline">Parts ({damaged.length}/{damageParts.length}) <ChevronDownIcon /></Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent>
+                {damageParts.map(part => (
+                  <DropdownMenuItem key={part} onSelect={() => setDamaged(prev =>
+                    prev.includes(part) ? prev.filter(p => p !== part) : [...prev, part])}>
+                    <span className="w-4">{damaged.includes(part) ? "✓" : ""}</span>{damageLabels[part] ?? part}
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
+        )}
+        {data!.extras.length > 0 && (
+          <div className="flex flex-wrap items-center gap-3 text-xs">
+            Extras
+            {data!.extras.map(extra => (
+              <label key={extra} className="flex items-center gap-1">
+                <input type="checkbox" checked={extras.includes(extra)} onChange={() => setExtras(prev =>
+                  prev.includes(extra) ? prev.filter(p => p !== extra) : [...prev, extra])} />
+                {extra}
+              </label>
+            ))}
+          </div>
+        )}
       </div>
-      <div className="flex-1 p-3">
-        <MeshViewer mesh={mesh} materialDiffuseTextures={textures} baseName={node.name.replace(/\.dff$/i, "")} />
+      <div className="min-h-0 flex-1 p-3">
+        <MeshViewer mesh={mesh} materialDiffuseTextures={textures} animationDrivers={drivers} baseName={node.name.replace(/\.dff$/i, "")} />
       </div>
     </div>
   )

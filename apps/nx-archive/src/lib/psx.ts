@@ -280,13 +280,14 @@ export async function psxDiscChildren(id: string, reader: SectorReader, tracks: 
 	};
 	const root = await list(iso.root);
 	const models = root.find(e => e.isDirectory && e.name.toLowerCase() === 'models');
-	// IDE bindings live outside MODELS. Fetch those two directories only
-	// when a model actually needs its textures, regardless of tree order.
-	const gta = models && gtaDisc(filesByPath, async () => {
-		const data = root.find(e => e.isDirectory && e.name.toLowerCase() === 'data');
-		if (!data) return;
-		const maps = (await list(data)).find(e => e.isDirectory && e.name.toLowerCase() === 'maps');
-		if (maps) await list(maps);
+	// Resolve companion directories only as a model needs them.
+	const gta = models && gtaDisc(filesByPath, async path => {
+		let entries = root;
+		for (const part of path.split('/')) {
+			const dir = entries.find(e => e.isDirectory && e.name.toLowerCase() === part);
+			if (!dir) return;
+			entries = await list(dir);
+		}
 	});
 	const build = async (dirId: string, dir: IsoEntry, parents: number[]): Promise<Node[]> => {
 		if (parents.length > 32 || parents.includes(dir.lba)) return [];

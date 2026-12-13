@@ -6,9 +6,13 @@
 import { bitmapFontToTtf, encodePng } from '@tootallnate/bitmap-font';
 import { decodePsAdpcm, encodeWav } from '@tootallnate/ps-adpcm';
 import { decodeVb, displayFont, readDff, readDir, readIde, readSdt, readTxd } from '@tootallnate/gta3';
+import {
+	indexIfp, poseDff, readGtaDat, readGxt, readIrx, readPs2Icon, readRomDir, readScm, readSka,
+	readWheelBindings, type Clip, type DffOptions,
+} from '@tootallnate/gta3';
 import type { Node } from './archive';
 import type { DecodedTexture } from './uasset-material-chain';
-import type { RenderableMesh } from '../components/mesh-viewer';
+import type { MeshViewerAnimationDriver, RenderableMesh } from '../components/mesh-viewer';
 
 const bytes = async (b: Blob) => new Uint8Array(await b.arrayBuffer());
 const binary = (b: Uint8Array, type: string) => new Blob([b as BlobPart], { type });
@@ -19,6 +23,48 @@ function decoded(id: string, name: string, format: string, blob: () => Promise<B
 
 function container(id: string, name: string, blob: Blob, format: string, getChildren: () => Promise<Node[]>): Node {
 	return { id, name, kind: 'gta3', isContainer: true, size: blob.size, format, blob: async () => blob, getChildren };
+}
+
+function json(id: string, name: string, read: () => unknown) {
+	return decoded(id, `${name}.json`, 'JSON', async () =>
+		new Blob([JSON.stringify(await read(), null, 2)], { type: 'application/json' }));
+}
+
+/** Disc-scoped dispatch: DAT, IMG and ICO all mean other things elsewhere. */
+function gtaData(id: string, name: string, blob: Blob): Node | undefined {
+	const lower = name.toLowerCase();
+	const file = (format: string, meta: Node['meta']): Node => ({
+		id, name, format, meta, kind: 'file', isContainer: false, size: blob.size,
+		blob: async () => binary(await bytes(blob), 'application/octet-stream'),
+	});
+	if (lower === 'padding.nul') return container(id, name, blob, 'DVD padding', async () => [
+		json(id, 'layout', () => ({ purpose: 'Disc layout padding', bytes: blob.size, sectors: blob.size / 2048 })),
+	]);
+	if (lower.endsWith('.ico')) return container(id, name, blob, 'PS2 save icon', async () => [
+		{ ...file('PS2 icon', { ps2Icon: true }), id: `${id}/${name.slice(0, -4)}.ps2icon`, name: `${name.slice(0, -4)}.ps2icon` },
+		decoded(id, `${name.slice(0, -4)}.png`, 'BGR555', async () => binary(encodePng(readPs2Icon(await bytes(blob)).image), 'image/png')),
+	]);
+	if (lower.endsWith('.col')) return file('GTA collision', { gtaCollision: true });
+	if (lower.endsWith('.ifp')) return container(id, name, blob, 'GTA animation bank', async () =>
+		indexIfp(await bytes(blob)).clips.map((clip, i) => json(id, `${i + 1} - ${clip.name}`, clip.load)));
+	if (/^ioprp\d+\.img$/.test(lower)) return container(id, name, blob, 'PS2 IOP ROM', async () => {
+		const modules = readRomDir(await bytes(blob));
+		const nodes = [json(id, 'ROMDIR', () => modules)];
+		for (const m of modules.slice(3)) {
+			const label = `${m.name}.irx`;
+			nodes.push(gtaData(`${id}/${label}`, label, blob.slice(m.offset, m.offset + m.size))!);
+		}
+		return nodes;
+	});
+	const decoder = lower.endsWith('.ska') ? readSka
+		: lower.endsWith('.gxt') ? readGxt
+		: lower.endsWith('.irx') ? readIrx
+		: lower === 'main.scm' ? readScm
+		: /^(waterpro|cullzone|chase\d+)\.dat$/.test(lower) ? (data: Uint8Array) => readGtaDat(name, data)
+		: null;
+	if (decoder) return container(id, name, blob, `${name.split('.').pop()!.toUpperCase()} data`, async () =>
+		[json(id, name, async () => decoder(await bytes(blob)))]);
+	if (/\.(ipl|ide|zon|dat)$/.test(lower)) return file('GTA text', { gtaText: true });
 }
 
 export function txdNode(id: string, name: string, blob: Blob): Node {
@@ -39,12 +85,43 @@ export function txdNode(id: string, name: string, blob: Blob): Node {
 	});
 }
 
-type Dictionaries = () => Promise<ReturnType<typeof readTxd>[]>;
+type Motion = { name: string; duration: number; load(): Clip };
+type Model = ReturnType<typeof readDff>;
+type Companions = {
+	textures(materials: Model['materials']): Promise<ReturnType<typeof readTxd>[]>;
+	wheel(): Promise<DffOptions['wheel']>;
+	motion(model: Model): Promise<Motion[]>;
+};
 
-export async function loadDff(node: Node) {
-	const { materials, ...lod } = readDff(await bytes(await node.blob!()));
-	const resolve = node.meta?.gtaTextures as Dictionaries | undefined;
-	const dictionaries = await resolve?.() ?? [];
+function animationDriver(model: Model, clips: Motion[]): MeshViewerAnimationDriver {
+	let current = -1, clip: Clip | undefined;
+	return {
+		category: model.parts.some(p => p.skin) ? 'Facial' : 'Skeletal',
+		defaultIndex: clips.findIndex(c => c.name.toLowerCase() === 'idle_stance'),
+		animations: clips.map(c => ({ name: c.name, fps: 30, loop: true, frameCount: Math.max(1, Math.ceil(c.duration * 30)) })),
+		sample(index, frame, { geometry }) {
+			const pos = geometry?.getAttribute('position');
+			if (!geometry || !pos || pos.count !== model.numVertices) return;
+			if (current !== index) {
+				clip = clips[index]?.load();
+				current = index;
+			}
+			const output = pos.array as Float32Array;
+			if (clip) poseDff(model, clip, frame / 30, output);
+			else output.set(model.positions);
+			pos.needsUpdate = true;
+			geometry.computeVertexNormals();
+			geometry.computeBoundingSphere();
+		},
+	};
+}
+
+export async function loadDff(node: Node, options?: DffOptions) {
+	const companions = node.meta?.gtaModel as Companions | undefined;
+	const data = await bytes(await node.blob!());
+	const model = readDff(data, { ...options, wheel: await companions?.wheel() });
+	const { materials, parts, bones, damageParts, extras, ...lod } = model;
+	const dictionaries = await companions?.textures(materials) ?? [];
 	const cache = new Map<string, DecodedTexture>();
 	let wanted = 0, found = 0;
 	const textures = materials.map(({ name, color }): DecodedTexture | null => {
@@ -62,10 +139,27 @@ export async function loadDff(node: Node) {
 			}
 		}
 		if (image) found++;
-		return image ?? null;
+		return image ?? { width: 1, height: 1, pixels: color, packagePath: name, pixelFormat: 'RGBA', normalReconstructed: false };
 	});
-	const mesh: RenderableMesh = { lods: [lod], upAxis: 'z-up' };
-	return { mesh, textures, wanted, found };
+	// Only character thumbnails need the animation count. Other props
+	// look for matching cutscene clips when opened in the viewer.
+	const actor = parts.some(p => p.skin) || bones.some(b => b.name === 'swaist');
+	const clips = (options || actor) && companions ? await companions.motion(model) : [];
+	const drivers = options && clips.length ? [animationDriver(model, clips)] : [];
+	const mesh: RenderableMesh = { lods: [drivers.length ? { ...lod, positions: lod.positions.slice() } : lod], upAxis: 'z-up' };
+	return { mesh, textures, wanted, found, damageParts, extras, drivers, animations: clips.length };
+}
+
+export async function loadPs2Icon(node: Node) {
+	const { image, positions, uv } = readPs2Icon(await bytes(await node.blob!()));
+	const numVertices = positions.length / 3;
+	const mesh: RenderableMesh = { upAxis: 'y-up', lods: [{
+		positions, uv, numVertices, indices: Uint32Array.from({ length: numVertices }, (_, i) => i),
+		sections: [{ materialIndex: 0, firstIndex: 0, numTriangles: numVertices / 3 }],
+	}] };
+	const textures: DecodedTexture[] = [{ width: 128, height: 128, pixels: image.data, packagePath: node.name,
+		normalReconstructed: false, pixelFormat: 'PS2 BGR555', flipY: false }];
+	return { mesh, textures };
 }
 
 /** The PSS source stays downloadable; create its playable MP4 only on request. */
@@ -87,17 +181,84 @@ export function pssNode(id: string, name: string, blob: Blob): Node {
 	]);
 }
 
-export function gtaDisc(files: Map<string, Blob>, loadIdeDirectories: () => Promise<void>) {
+export function gtaDisc(files: Map<string, Blob>, loadDirectory: (path: string) => Promise<void>) {
 	let ide: Promise<Map<string, string>> | undefined;
+	let wheels: Promise<Uint8Array> | undefined;
+	let wheelTypes = new Map<string, { name: string; scale: number }>();
 	const bindings = async () => {
-		await loadIdeDirectories();
+		await loadDirectory('data/maps');
 		const map = new Map<string, string>();
 		for (const [path, blob] of files) {
-			if (path.endsWith('.ide')) for (const [key, value] of readIde(await blob.text())) map.set(key, value);
+			if (!path.endsWith('.ide')) continue;
+			const text = await blob.text();
+			if (path === 'data/default.ide') wheelTypes = readWheelBindings(text);
+			for (const [key, value] of readIde(text)) map.set(key, value);
 		}
 		return map;
 	};
+	let ped: Promise<ReturnType<typeof indexIfp>['clips']> | undefined;
+	let cuts: Promise<ReturnType<typeof cutsceneIndex>> | undefined;
+	function cutsceneIndex(data: Uint8Array, dir: Uint8Array) {
+		const actors = new Map<string, ReturnType<typeof indexIfp>['clips']>();
+		const heads = new Map<string, Motion[]>();
+		for (const e of readDir(dir, data.length)) {
+			const b = data.subarray(e.offset, e.offset + e.length);
+			if (/\.ifp$/i.test(e.name)) {
+				for (const clip of indexIfp(b).clips) {
+					const actor = clip.name.toLowerCase();
+					const list = actors.get(actor) ?? [];
+					list.push({ ...clip, name: `${e.name.slice(0, -4)} · ${clip.name}` });
+					actors.set(actor, list);
+				}
+			} else if (/\.ska$/i.test(e.name)) {
+				const actor = e.name.slice(0, -4).split('_').pop()!.toLowerCase();
+				const list = heads.get(actor + 'h') ?? [];
+				const duration = new DataView(b.buffer, b.byteOffset, b.byteLength).getFloat32(8, true);
+				list.push({ name: e.name, duration, load: () => readSka(b) });
+				heads.set(actor + 'h', list);
+			}
+		}
+		return { actors, heads };
+	}
+	async function motion(base: string, model: Model): Promise<Motion[]> {
+		if (model.damageParts.length) return [];
+		await loadDirectory('anim');
+		const names = new Set(model.bones.map(b => b.name));
+		const clips: Motion[] = [];
+		const bank = files.get('anim/ped.ifp');
+		if (bank && names.has('swaist')) {
+			ped ??= bytes(bank).then(data => indexIfp(data).clips);
+			clips.push(...(await ped).filter(c => c.bones.length && c.bones.every(b => names.has(b))));
+		}
+		const img = files.get('anim/cuts.img'), dir = files.get('anim/cuts.dir');
+		if (img && dir) {
+			cuts ??= Promise.all([bytes(img), bytes(dir)]).then(([data, index]) => cutsceneIndex(data, index));
+			const { actors, heads } = await cuts;
+			if (model.parts.some(p => p.skin)) return heads.get(base) ?? [];
+			for (const clip of actors.get(base) ?? []) {
+				if (clip.bones.some(n => names.has(n))) clips.push(clip);
+			}
+		}
+		return clips;
+	}
 	const dictionaries = new Map<string, Blob>();
+	// Some models reference a shared texture outside their IDE dictionary.
+	// Build an index only on a miss; never guess among different owners.
+	let owners: Promise<Map<string, string | null>> | undefined;
+	async function indexTextures() {
+		const result = new Map<string, string | null>();
+		for (const [key, blob] of dictionaries) {
+			try {
+				for (const texture of readTxd(await bytes(blob))) {
+					const name = texture.name.toLowerCase();
+					result.set(name, result.has(name) ? null : key);
+				}
+			} catch {
+				// An unreadable unrelated TXD must not break this model.
+			}
+		}
+		return result;
+	}
 	const cache = new Map<string, Promise<ReturnType<typeof readTxd>>>();
 	function dictionary(name: string) {
 		const blob = dictionaries.get(name) ?? files.get(`models/${name}.txd`);
@@ -113,17 +274,42 @@ export function gtaDisc(files: Map<string, Blob>, loadIdeDirectories: () => Prom
 	function model(id: string, name: string, blob: Blob): Node {
 		const node: Node = { id, name, kind: 'file', isContainer: false, size: blob.size, format: 'DFF',
 			blob: async () => binary(await bytes(blob), 'application/octet-stream') };
-		const gtaTextures: Dictionaries = async () => {
-			const base = name.toLowerCase().replace(/\.dff$/, '');
-			const table = await (ide ??= bindings());
-			const keys = new Set([table.get(base) ?? base, base, 'generic', 'misc', 'particle']);
-			return Promise.all([...keys].map(dictionary));
+		const base = name.toLowerCase().replace(/\.dff$/, '');
+		const gtaModel: Companions = {
+			async textures(materials) {
+				const table = await (ide ??= bindings());
+				const keys = new Set([table.get(base) ?? base, base, 'generic', 'misc', 'particle']);
+				const local = await Promise.all([...keys].map(dictionary));
+				const missing = new Set(materials.map(m => m.name).filter(Boolean));
+				for (const dict of local) for (const t of dict) missing.delete(t.name.toLowerCase());
+				if (missing.size && dictionaries.size) {
+					const index = await (owners ??= indexTextures());
+					for (const name of missing) {
+						const key = index.get(name);
+						if (!key) continue;
+						const texture = (await dictionary(key)).find(t => t.name.toLowerCase() === name);
+						if (texture) local.push([texture]);
+					}
+				}
+				return local;
+			},
+			async wheel() {
+				await (ide ??= bindings());
+				const type = wheelTypes.get(base);
+				if (!type) return;
+				await loadDirectory('models/generic');
+				const source = files.get('models/generic/wheels.dff');
+				if (source) return { ...type, data: await (wheels ??= bytes(source)) };
+			},
+			motion: model => motion(base, model),
 		};
-		node.meta = { gtaTextures };
+		node.meta = { gtaModel };
 		return node;
 	}
 	return (id: string, path: string, name: string, blob: Blob): Node | undefined => {
 		if (path.endsWith('.dff')) return model(id, name, blob);
+		const dataNode = gtaData(id, name, blob);
+		if (dataNode) return dataNode;
 		// Numbered copies on the DVD reduce seek times. Only the original
 		// has a directory; keep every copy downloadable without re-indexing.
 		const original = path.replace(/_\d+\.(img|raw)$/, '.$1');
@@ -144,8 +330,9 @@ export function gtaDisc(files: Map<string, Blob>, loadIdeDirectories: () => Prom
 						dictionaries.set(e.name.slice(0, -4).toLowerCase(), file);
 						return txdNode(childId, e.name, file);
 					}
-					if (/\.dff$/i.test(e.name)) return model(childId, e.name, file);
-					return { id: childId, name: e.name, kind: 'file', size: e.length, isContainer: false,
+					// IMG v1 truncates names to 24 bytes, including their extension.
+					if (/\.dff$/i.test(e.name) || (e.name.length === 24 && /\.d$/i.test(e.name))) return model(childId, e.name, file);
+					return gtaData(childId, e.name, file) ?? { id: childId, name: e.name, kind: 'file', size: e.length, isContainer: false,
 						blob: async () => binary(await bytes(file), 'application/octet-stream') };
 				});
 			});
