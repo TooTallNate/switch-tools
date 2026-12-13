@@ -7,6 +7,7 @@ import {
 	isCddaEntry,
 	isRawEntry,
 	msfToLba,
+	openIso9660,
 	parseIso9660,
 	RAW_SECTOR_SIZE,
 	readIsoFile,
@@ -111,6 +112,20 @@ function toRaw(cooked: Uint8Array): Uint8Array {
 }
 
 describe('iso9660', () => {
+	it('does not read subdirectories or payloads until requested', async () => {
+		const source = blobSectorReader(new Blob([buildCooked()]), USER_SECTOR_SIZE);
+		const reads: number[] = [];
+		const iso = await openIso9660({ ...source, read(lba, count) {
+			reads.push(lba);
+			return source.read(lba, count);
+		} });
+		const root = await iso.readDirectory();
+		expect(reads).toEqual([16, 20]);
+		expect(root.map(e => e.name)).toEqual(['DATA', 'MOVIE.STR', 'README.TXT', 'TRACK.DA']);
+		expect((await iso.readDirectory(root[0]))[0].path).toBe('DATA/A.BIN');
+		expect(reads).toEqual([16, 20, 21]);
+	});
+
 	it('detects cooked and raw images', async () => {
 		const cooked = buildCooked();
 		expect(await detectIsoImage(new Blob([cooked]))).toBe(USER_SECTOR_SIZE);

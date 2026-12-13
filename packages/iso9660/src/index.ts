@@ -124,23 +124,25 @@ function trimField(bytes: Uint8Array): string {
 	return latin1.decode(bytes).replace(/[\s\0]+$/, '');
 }
 
-/** Parse the volume descriptor and the whole directory tree. */
-export async function parseIso9660(reader: SectorReader): Promise<ParsedIso> {
+/** Open just the volume descriptor. readDirectory() lists one level at a time. */
+export async function openIso9660(reader: SectorReader) {
 	const pvd = await readUserSectors(reader, 16, 1);
 	if (!isPvd(pvd)) throw new Error('No ISO 9660 primary volume descriptor at sector 16');
 	const dv = new DataView(pvd.buffer, pvd.byteOffset, pvd.byteLength);
 	const root = pvd.subarray(156, 156 + 34);
 	const rootDv = new DataView(root.buffer, root.byteOffset, root.byteLength);
-	const entries: IsoEntry[] = [];
-	const seen = new Set<number>();
-
-	const readDir = async (lba: number, size: number, prefix: string, depth: number): Promise<void> => {
-		if (depth > 32 || seen.has(lba) || size <= 0) return;
-		seen.add(lba);
+	const rootEntry: IsoEntry = {
+		name: '', path: '', isDirectory: true,
+		lba: rootDv.getUint32(2, true), size: rootDv.getUint32(10, true),
+	};
+	const readDirectory = async (dir = rootEntry): Promise<IsoEntry[]> => {
+		if (!dir.isDirectory) throw new Error('Not an ISO 9660 directory');
+		const { lba, size, path: prefix } = dir;
+		if (!size) return [];
+		const entries: IsoEntry[] = [];
 		const count = Math.ceil(size / USER_SECTOR_SIZE);
 		if (lba + count > reader.sectorCount) throw new Error(`ISO 9660 directory at sector ${lba} runs past the image`);
 		const data = await readUserSectors(reader, lba, count);
-		const subdirs: IsoEntry[] = [];
 		let p = 0;
 		while (p < Math.min(size, data.length)) {
 			const len = data[p];
@@ -177,18 +179,34 @@ export async function parseIso9660(reader: SectorReader): Promise<ParsedIso> {
 				xaFileNumber,
 			};
 			entries.push(entry);
-			if (isDirectory) subdirs.push(entry);
 		}
-		for (const d of subdirs) await readDir(d.lba, d.size, d.path, depth + 1);
+		return entries;
 	};
-	await readDir(rootDv.getUint32(2, true), rootDv.getUint32(10, true), '', 0);
-	entries.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
 	return {
 		systemId: trimField(pvd.subarray(8, 40)),
 		volumeId: trimField(pvd.subarray(40, 72)),
 		volumeSectors: dv.getUint32(80, true),
-		entries,
+		root: rootEntry,
+		readDirectory,
 	};
+}
+
+/** Parse the volume descriptor and the whole directory tree. */
+export async function parseIso9660(reader: SectorReader): Promise<ParsedIso> {
+	const { root, readDirectory, ...volume } = await openIso9660(reader);
+	const entries: IsoEntry[] = [];
+	const seen = new Set<number>();
+	async function visit(dir: IsoEntry, depth: number) {
+		if (depth > 32 || seen.has(dir.lba)) return;
+		seen.add(dir.lba);
+		for (const entry of await readDirectory(dir)) {
+			entries.push(entry);
+			if (entry.isDirectory) await visit(entry, depth + 1);
+		}
+	}
+	await visit(root, 0);
+	entries.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+	return { ...volume, entries };
 }
 
 /** True when an entry's data must be read as raw sectors (Form 2, interleaved or CD-DA). */
