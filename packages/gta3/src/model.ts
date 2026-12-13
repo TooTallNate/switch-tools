@@ -46,7 +46,7 @@ function frames(bytes: Uint8Array) {
 function readMaterials(bytes: Uint8Array) {
 	const [indices, ...list] = chunks(bytes);
 	const v = view(indices.data);
-	const result: { name: string; color: Uint8Array }[] = [];
+	const result: { name: string; mask: string; color: Uint8Array }[] = [];
 	let next = 0;
 	for (let i = 0; i < v.getUint32(0, true); i++) {
 		const ref = v.getInt32(4 + i * 4, true);
@@ -56,12 +56,13 @@ function readMaterials(bytes: Uint8Array) {
 			continue;
 		}
 		const [material, texture] = chunks(list[next++].data);
-		let name = '';
+		let name = '', mask = '';
 		if (texture?.type === 6) {
-			const [, label] = chunks(texture.data);
+			const [, label, alpha] = chunks(texture.data);
 			name = text(label.data).toLowerCase();
+			if (alpha) mask = text(alpha.data).toLowerCase();
 		}
-		result.push({ name, color: material.data.slice(4, 8) });
+		result.push({ name, mask, color: material.data.slice(4, 8) });
 	}
 	return result;
 }
@@ -119,6 +120,10 @@ export function readDff(bytes: Uint8Array, options: DffOptions = {}) {
 		const a = view(info.data);
 		const frame = a.getUint32(0, true);
 		const bone = bones[frame];
+		if (!bone) throw new Error('Invalid DFF frame');
+		// Static props can carry several draw-distance variants. Drawing
+		// both layers doubles the material count and obscures cutouts.
+		if (!options.onlyFrame && /_l[1-9]$/.test(bone.name) && names.has(bone.name.slice(0, -1) + '0')) continue;
 		const m = options.onlyFrame ? bone.local : bone.world;
 		if (options.onlyFrame && bone.name !== options.onlyFrame) continue;
 		if (vehicle && /_(vlo|lo)(_|$)/.test(bone.name)) continue;

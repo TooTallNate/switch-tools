@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-	displayFont, poseDff, pssAudio, readCol, readDff, readDir, readGxt, readIfp, readPs2Icon,
+	displayFont, maskedTexture, poseDff, pssAudio, readCol, readDff, readDir, readGxt, readIfp, readPs2Icon,
 	readSdt, readSka, readTxd, readWheelBindings,
 } from '../src/index';
 
@@ -28,6 +28,22 @@ function frames(names: string[]) {
 }
 
 describe('GTA III PS2', () => {
+	it('keeps only the close detail variant of each static prop', () => {
+		const model = readDff(frames(['gate_l1', 'gate_l0', 'post_l1']));
+		expect(model.parts.map(part => model.bones[part.frame].name)).toEqual(['gate_l0', 'post_l1']);
+	});
+
+	it('combines separate diffuse and opacity maps across different resolutions', () => {
+		const image = (name: string, data: Uint8Array) => ({
+			name, mask: '', width: data.length / 4, height: 1, depth: 32,
+			decode: () => ({ width: data.length / 4, height: 1, data }),
+		});
+		const base = image('metal', bytes(30, 45, 60, 255));
+		const mask = image('wires', bytes(120, 120, 120, 0, 50, 50, 50, 192));
+		expect(maskedTexture(base, mask).decode().data).toEqual(bytes(30, 45, 60, 0, 30, 45, 60, 192));
+		expect(base.decode().data[3]).toBe(255);
+	});
+
 	it('chooses mutually exclusive vehicle parts, hides the distant shell, and retains unpaired parts', () => {
 		const car = frames(['chassis_vlo', 'chassis_hi', 'door_lf_hi_ok', 'door_lf_hi_dam',
 			'bonnet_hi_dam', 'bonnet_hi_ok', 'extra1', 'windscreen_hi_ok']);
@@ -107,9 +123,11 @@ describe('GTA III PS2', () => {
 		const header = words(2, 1, 4, 0x24504, ...Array(8).fill(0), 81, 144, 0, 0);
 		const pixels = join(new Uint8Array(80), bytes(0x21), new Uint8Array(80), palette);
 		const txd = chunk(22, chunk(1, words(1)), chunk(21,
-			chunk(1, ascii('PS2\0')), chunk(2, ascii('tile')), chunk(2),
+			chunk(1, ascii('PS2\0')), chunk(2, ascii('tile')), chunk(2, ascii('TileGrid\0')),
 			chunk(1, chunk(1, header), chunk(1, pixels))));
-		expect(readTxd(txd)[0].decode().data).toEqual(bytes(255, 0, 0, 255, 0, 255, 0, 128));
+		const [texture] = readTxd(txd);
+		expect(texture.mask).toBe('tilegrid');
+		expect(texture.decode().data).toEqual(bytes(255, 0, 0, 255, 0, 255, 0, 128));
 	});
 
 	it('maps both cases to upright atlas cells and ignores faint edge noise', () => {

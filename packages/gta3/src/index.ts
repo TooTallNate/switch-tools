@@ -12,6 +12,7 @@ export * from './collision.js';
 export * from './icon.js';
 export * from './pose.js';
 export * from './data.js';
+export * from './material.js';
 import { chunks, text, view } from './rw.js';
 
 export function readDir(bytes: Uint8Array, size: number) {
@@ -39,6 +40,7 @@ export function readIde(source: string) {
 
 export interface Ps2Texture {
 	name: string;
+	mask: string;
 	width: number;
 	height: number;
 	depth: number;
@@ -56,7 +58,7 @@ function d3d8Indexed(b: Uint8Array): Ps2Texture {
 		v.getUint32(start - 4, true) !== width * height || b.length < start + width * height) {
 		throw new Error(`Unsupported D3D8 raster: ${name}`);
 	}
-	return { name, width, height, depth: 8, decode() {
+	return { name, mask: text(b.subarray(40, 72)).toLowerCase(), width, height, depth: 8, decode() {
 		const data = new Uint8Array(width * height * 4);
 		for (let i = 0; i < width * height; i++) {
 			const p = 88 + b[start + i] * 4;
@@ -76,7 +78,7 @@ export function readTxd(bytes: Uint8Array): Ps2Texture[] {
 	const textures: Ps2Texture[] = [];
 	for (const native of chunks(dictionary.data)) {
 		if (native.type !== 21) continue;
-		const [platform, label, , raster] = chunks(native.data);
+		const [platform, label, mask, raster] = chunks(native.data);
 		if (view(platform.data).getUint32(0, true) === 8) {
 			textures.push(d3d8Indexed(platform.data));
 			continue;
@@ -94,7 +96,7 @@ export function readTxd(bytes: Uint8Array): Ps2Texture[] {
 		if (!width || !height || width * height > 16777216 || ![4, 8, 16, 32].includes(depth) ||
 			width * height * depth / 8 + skip > pixelSize || pixelSize > data.length ||
 			(depth <= 8 && palette + (4 << depth) > data.length)) throw new Error(`Invalid PS2 raster: ${name}`);
-		textures.push({ name, width, height, depth, decode(): RgbaImage {
+		textures.push({ name, mask: text(mask.data).toLowerCase(), width, height, depth, decode(): RgbaImage {
 			const rgba = new Uint8Array(width * height * 4);
 			// Both games use version 2 transfers. GTA III writes PSMT4
 			// directly, Vice City transfers PSMCT16 at half width/height.
