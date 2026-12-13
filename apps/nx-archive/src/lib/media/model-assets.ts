@@ -93,6 +93,8 @@ export interface ModelAsset {
 	vertices: number;
 	/** `[found, wanted]` textures when known. */
 	texturesFound?: [number, number];
+	/** Named missing bindings or explicit substitutions, when available. */
+	textureNote?: string;
 	animations?: number;
 }
 
@@ -537,7 +539,7 @@ export async function loadModelAsset(node: Node, previewKind: string, root: Node
 		case 'dff-model': {
 			const v = await loadDff(node);
 			return asset(v.mesh.lods[0], v.textures, {
-				texturesFound: [v.found, v.wanted], animations: v.animations || undefined, pose: v.pose,
+				texturesFound: [v.found, v.wanted], textureNote: v.textureNote, animations: v.animations || undefined, pose: v.pose,
 			}, 'z-up');
 		}
 		case 'fbx-model': {

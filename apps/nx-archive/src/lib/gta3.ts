@@ -8,7 +8,7 @@ import { decodePsAdpcm, encodeWav } from '@tootallnate/ps-adpcm';
 import { decodeVb, displayFont, readDff, readDir, readIde, readSdt, readTxd } from '@tootallnate/gta3';
 import {
 	indexIfp, isSilentBank, poseDff, readGtaDat, readGxt, readIrx, readPs2Icon, readRomDir, readScm, readSka,
-	readWheelBindings, type Clip, type DffOptions,
+	maskedTexture, textureKey, readWheelBindings, type Clip, type DffOptions, type Ps2Texture,
 } from '@tootallnate/gta3';
 import type { Node } from './archive';
 import type { DecodedTexture } from './uasset-material-chain';
@@ -95,8 +95,9 @@ export function txdNode(id: string, name: string, blob: Blob): Node {
 
 type Motion = { name: string; duration: number; load(): Clip };
 type Model = ReturnType<typeof readDff>;
+type Binding = { texture: Ps2Texture; substitute?: string };
 type Companions = {
-	textures(materials: Model['materials']): Promise<ReturnType<typeof readTxd>[]>;
+	textures(materials: Model['materials']): Promise<Map<string, Binding>>;
 	wheel(): Promise<DffOptions['wheel']>;
 	motion(model: Model): Promise<Motion[]>;
 };
@@ -129,24 +130,26 @@ export async function loadDff(node: Node, options?: DffOptions) {
 	const data = await bytes(await node.blob!());
 	const model = readDff(data, { ...options, wheel: await companions?.wheel() });
 	const { materials, parts, bones, damageParts, extras, ...lod } = model;
-	const dictionaries = await companions?.textures(materials) ?? [];
+	const bindings = await companions?.textures(materials);
 	const cache = new Map<string, DecodedTexture>();
+	const issues = new Set<string>();
 	let wanted = 0, found = 0;
-	const textures = materials.map(({ name, color }): DecodedTexture | null => {
+	const textures = materials.map(({ name, mask, color }): DecodedTexture | null => {
 		if (!name) return { width: 1, height: 1, pixels: color, packagePath: 'material', pixelFormat: 'RGBA', normalReconstructed: false };
 		wanted++;
-		let image = cache.get(name);
-		if (!image) {
-			for (const dict of dictionaries) {
-				const t = dict.find(t => t.name.toLowerCase() === name);
-				if (!t) continue;
-				image = { width: t.width, height: t.height, pixels: t.decode().data, packagePath: name,
-					pixelFormat: 'PS2 RGBA', normalReconstructed: false, flipY: false };
-				cache.set(name, image);
-				break;
-			}
+		const key = textureKey(name, mask);
+		const binding = bindings?.get(key);
+		const label = mask && mask !== name ? `${name} (mask: ${mask})` : name;
+		if (!binding) issues.add(`Missing: ${label}`);
+		else if (binding.substitute) issues.add(`Substitute: ${label} → ${binding.substitute}`);
+		else found++;
+		let image = cache.get(key);
+		if (!image && binding) {
+			const t = binding.texture;
+			image = { width: t.width, height: t.height, pixels: t.decode().data, packagePath: binding.substitute ?? label,
+				pixelFormat: 'PS2 RGBA', normalReconstructed: false, flipY: false };
+			cache.set(key, image);
 		}
-		if (image) found++;
 		return image ?? { width: 1, height: 1, pixels: color, packagePath: name, pixelFormat: 'RGBA', normalReconstructed: false };
 	});
 	// Only character thumbnails need the animation count. Other props
@@ -158,7 +161,8 @@ export async function loadDff(node: Node, options?: DffOptions) {
 	const positions = drivers.length || idle ? lod.positions.slice() : lod.positions;
 	if (idle) poseDff(model, idle.load(), 0, positions);
 	const mesh: RenderableMesh = { lods: [{ ...lod, positions }], upAxis: 'z-up' };
-	return { mesh, textures, wanted, found, damageParts, extras, drivers, animations: clips.length, pose: idle?.name };
+	return { mesh, textures, wanted, found, textureNote: [...issues].join('; ') || undefined,
+		damageParts, extras, drivers, animations: clips.length, pose: idle?.name };
 }
 
 export async function loadPs2Icon(node: Node) {
@@ -192,11 +196,11 @@ export function pssNode(id: string, name: string, blob: Blob): Node {
 	]);
 }
 
-export function gtaDisc(files: Map<string, Blob>, loadDirectory: (path: string) => Promise<void>) {
+export function gtaDisc(files: Map<string, Blob>, loadDirectory: (path: string) => Promise<void>, viceCity: boolean) {
 	let ide: Promise<Map<string, string>> | undefined;
 	let wheels: Promise<Uint8Array> | undefined;
 	let wheelTypes = new Map<string, { name: string; scale: number }>();
-	const bindings = async () => {
+	const loadBindings = async () => {
 		await loadDirectory('data/maps/*');
 		const map = new Map<string, string>();
 		for (const [path, blob] of files) {
@@ -274,9 +278,11 @@ export function gtaDisc(files: Map<string, Blob>, loadDirectory: (path: string) 
 			try {
 				for (const texture of readTxd(await bytes(blob))) {
 					const name = texture.name.toLowerCase();
-					const list = result.get(name) ?? [];
-					list.push(key);
-					result.set(name, list);
+					for (const id of [name, textureKey(name, texture.mask)]) {
+						const list = result.get(id) ?? [];
+						list.push(key);
+						result.set(id, list);
+					}
 				}
 			} catch {
 				// An unreadable unrelated TXD must not break this model.
@@ -297,12 +303,13 @@ export function gtaDisc(files: Map<string, Blob>, loadDirectory: (path: string) 
 		return result;
 	}
 	const shared = new Map<string, Promise<string | undefined>>();
-	async function resolveShared(name: string, keys: string[]) {
+	const matches = (t: Ps2Texture, id: string) => t.name.toLowerCase() === id || textureKey(t.name, t.mask) === id;
+	async function resolveShared(id: string, keys: string[]) {
 		if (keys.length === 1) return keys[0];
 		let first: ReturnType<typeof readTxd>[number] | undefined;
 		let pixels: Uint8Array | undefined;
 		for (const key of keys) {
-			const t = (await dictionary(key)).find(t => t.name.toLowerCase() === name);
+			const t = (await dictionary(key)).find(t => matches(t, id));
 			if (!t) return;
 			if (!first) { first = t; continue; }
 			if (t.width !== first.width || t.height !== first.height) return;
@@ -312,35 +319,62 @@ export function gtaDisc(files: Map<string, Blob>, loadDirectory: (path: string) 
 		}
 		return keys[0];
 	}
+	async function lookup(id: string) {
+		if (!dictionaries.size) return;
+		const index = await (owners ??= indexTextures());
+		const candidates = index.get(id);
+		if (!candidates) return;
+		if (!shared.has(id)) shared.set(id, resolveShared(id, candidates));
+		const key = await shared.get(id);
+		if (key) return (await dictionary(key)).find(t => matches(t, id));
+	}
+	async function bind(name: string, mask: string, local: Ps2Texture[][]): Promise<Binding | undefined> {
+		const id = textureKey(name, mask);
+		// Prefer the assigned dictionary, then an unambiguous shared
+		// diffuse/mask pair. Never merge two different masked copies.
+		for (const dict of local) {
+			const t = dict.find(t => matches(t, id)) ?? dict.find(t => matches(t, name));
+			if (t) return { texture: t };
+		}
+		const sharedTexture = await lookup(id) ?? await lookup(name);
+		if (sharedTexture) return { texture: sharedTexture };
+		if (mask && mask !== name) {
+			const base = await lookup(textureKey(name, ''));
+			const alpha = await lookup(mask);
+			if (base && alpha) return { texture: maskedTexture(base, alpha) };
+		}
+		// Missing on the Vice City PS2 disc. Use only on-disc alternatives
+		// and keep the original references marked partial in the gap report.
+		if (!viceCity) return;
+		const substitute = name === 'wirefence' && mask === 'wirefence' ? 'wire2'
+			: name === 'black' && mask === 'barbwire64ha' ? 'sjmbarb'
+			: name === 'bluallu' && !mask ? 'bluemetal' : undefined;
+		if (!substitute) return;
+		const texture = await lookup(textureKey(substitute, '')) ?? await lookup(substitute);
+		if (texture) return { texture, substitute };
+	}
 	function model(id: string, name: string, blob: Blob): Node {
 		const node: Node = { id, name, kind: 'file', isContainer: false, size: blob.size, format: 'DFF',
 			blob: async () => binary(await bytes(blob), 'application/octet-stream') };
 		const base = name.toLowerCase().replace(/\.dff$/, '');
 		const gtaModel: Companions = {
 			async textures(materials) {
-				const table = await (ide ??= bindings());
+				const table = await (ide ??= loadBindings());
 				const keys = new Set([table.get(base) ?? base, base, 'generic', 'misc', 'particle']);
 				// Vice City ships both IMG/generic.txd and MODELS/GENERIC.TXD.
 				if (dictionaries.has('generic')) keys.add('models/generic.txd');
 				const local = await Promise.all([...keys].map(dictionary));
-				const missing = new Set(materials.map(m => m.name).filter(Boolean));
-				for (const dict of local) for (const t of dict) missing.delete(t.name.toLowerCase());
-				if (missing.size && dictionaries.size) {
-					const index = await (owners ??= indexTextures());
-					for (const name of missing) {
-						const candidates = index.get(name);
-						if (!candidates) continue;
-						if (!shared.has(name)) shared.set(name, resolveShared(name, candidates));
-						const key = await shared.get(name);
-						if (!key) continue;
-						const texture = (await dictionary(key)).find(t => t.name.toLowerCase() === name);
-						if (texture) local.push([texture]);
-					}
+				const bindings = new Map<string, Binding>();
+				for (const { name, mask } of materials) {
+					const id = textureKey(name, mask);
+					if (!name || bindings.has(id)) continue;
+					const binding = await bind(name, mask, local);
+					if (binding) bindings.set(id, binding);
 				}
-				return local;
+				return bindings;
 			},
 			async wheel() {
-				await (ide ??= bindings());
+				await (ide ??= loadBindings());
 				const type = wheelTypes.get(base);
 				if (!type) return;
 				await loadDirectory('models/generic');

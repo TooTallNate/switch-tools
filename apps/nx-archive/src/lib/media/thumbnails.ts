@@ -39,7 +39,7 @@ import { makeObjectUrl } from '../object-url';
 import { loadNu3FontView, onDark } from '../pokken';
 
 /** Bump to regenerate cached thumbnails. */
-export const THUMB_VERSION = 41;
+export const THUMB_VERSION = 42;
 const SIZE = 256;
 
 export interface ThumbResult {
@@ -523,7 +523,7 @@ export class ThumbnailService {
 				return {
 					png: await renderModelThumb(asset),
 					info,
-					partial: missing ? `${asset.texturesFound![1] - asset.texturesFound![0]} of ${asset.texturesFound![1]} textures not found` : undefined,
+					partial: missing ? asset.textureNote ?? `${asset.texturesFound![1] - asset.texturesFound![0]} of ${asset.texturesFound![1]} textures not found` : undefined,
 				};
 			}
 			case 'image': {

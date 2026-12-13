@@ -292,7 +292,7 @@ export async function psxDiscChildren(id: string, reader: SectorReader, tracks: 
 			if (!dir) return;
 			entries = await list(dir);
 		}
-	});
+	}, /^vice_city$/i.test(iso.volumeId));
 	const build = async (dirId: string, dir: IsoEntry, parents: number[]): Promise<Node[]> => {
 		if (parents.length > 32 || parents.includes(dir.lba)) return [];
 		const entries = await list(dir);

@@ -15458,7 +15458,8 @@ function DffPreview({ node }: { node: Node }) {
   return (
     <div className="flex h-full flex-col">
       <div className="space-y-2 border-b px-4 py-2 text-sm">
-        RenderWare DFF · {mesh.lods[0].numVertices.toLocaleString()} vertices · {found}/{wanted} textured materials
+        RenderWare DFF · {mesh.lods[0].numVertices.toLocaleString()} vertices · {found}/{wanted} original textures matched
+        {data!.textureNote && <p className="text-xs text-muted-foreground">{data!.textureNote}</p>}
         {damageParts.length > 0 && (
           <div className="flex flex-wrap items-center gap-2 text-xs">
             Damage

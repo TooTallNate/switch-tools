@@ -38,7 +38,7 @@ export async function checkMediaItem(
 				if (!canLoadModelHeadless(item.previewKind)) return null;
 				const asset = await loadModelAsset(node, item.previewKind, root);
 				const [found, wanted] = asset.texturesFound ?? [0, 0];
-				return found < wanted ? { status: 'partial', note: `${wanted - found} of ${wanted} textures not found` } : null;
+				return found < wanted ? { status: 'partial', note: asset.textureNote ?? `${wanted - found} of ${wanted} textures not found` } : null;
 			}
 			case 'sound':
 			case 'music':
