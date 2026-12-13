@@ -19,6 +19,7 @@ import type { KeySet } from '@tootallnate/nca';
 import { buildDirectoryRootNode, buildRootNode, type ArchiveContext } from '../archive';
 import type { WalkedDirectory } from '../directory';
 import { getOodleDecompressor, loadStoredOodleWasm } from '../oodle-store';
+import { clearSevenZipScratch } from '../sevenzip';
 import { persistentCacheFor } from './cache';
 import { scanMedia } from './scanner';
 import type { MediaIndex } from './types';
@@ -91,6 +92,7 @@ async function run(msg: ScanStartMessage) {
 			},
 		},
 	);
+	await clearSevenZipScratch();
 	if (!signal.aborted) post({ type: 'done', index });
 }
 
