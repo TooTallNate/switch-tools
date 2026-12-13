@@ -1,0 +1,14 @@
+{
+  "name": "@tootallnate/gta3",
+  "version": "0.0.0",
+  "type": "module",
+  "description": "GTA III PS2 archives, RenderWare models, textures, fonts and audio",
+  "main": "dist/index.js",
+  "scripts": { "build": "tsc", "test": "vitest run" },
+  "license": "MIT",
+  "dependencies": {
+    "@tootallnate/bitmap-font": "workspace:*",
+    "@tootallnate/ps-adpcm": "workspace:*"
+  },
+  "devDependencies": { "typescript": "^5.3.3" }
+}
