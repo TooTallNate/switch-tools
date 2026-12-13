@@ -5,24 +5,29 @@
  */
 import { chunks, text, view } from './rw.js';
 
-function transform(m: number[], x: number, y: number, z: number, translate: boolean) {
+export function transform(m: number[], x: number, y: number, z: number, translate: boolean) {
 	return [0, 1, 2].map(i => x * m[i] + y * m[i + 3] + z * m[i + 6] + (translate ? m[i + 9] : 0));
 }
 
 function frames(bytes: Uint8Array) {
-	const [info] = chunks(bytes);
+	const [info, ...extensions] = chunks(bytes);
 	const v = view(info.data);
-	const result: number[][] = [];
+	const result: { name: string; parent: number; local: number[]; world: number[] }[] = [];
 	for (let i = 0; i < v.getUint32(0, true); i++) {
 		const offset = 4 + i * 56;
-		const parent = result[v.getInt32(offset + 48, true)];
+		const parent = v.getInt32(offset + 48, true);
+		const parentWorld = result[parent]?.world;
+		const local = [];
 		const matrix = [];
 		for (let j = 0; j < 4; j++) {
 			const p = offset + j * 12;
 			const x = v.getFloat32(p, true), y = v.getFloat32(p + 4, true), z = v.getFloat32(p + 8, true);
-			matrix.push(...(parent ? transform(parent, x, y, z, j === 3) : [x, y, z]));
+			local.push(x, y, z);
+			matrix.push(...(parentWorld ? transform(parentWorld, x, y, z, j === 3) : [x, y, z]));
 		}
-		result.push(matrix);
+		const ext = extensions[i]?.data;
+		const label = ext && Array.from(chunks(ext)).find(c => c.type === 0x253f2fe);
+		result.push({ name: label ? text(label.data).toLowerCase() : '', parent, local, world: matrix });
 	}
 	return result;
 }
@@ -50,7 +55,27 @@ function readMaterials(bytes: Uint8Array) {
 	return result;
 }
 
-export function readDff(bytes: Uint8Array) {
+export interface DffOptions {
+	damaged?: readonly string[];
+	extras?: readonly string[];
+	wheel?: { data: Uint8Array; name: string; scale: number };
+	onlyFrame?: string;
+}
+
+/** IDE car records reference a separate model ID in WHEELS.DFF. */
+export function readWheelBindings(ide: string) {
+	const rows = ide.split(/\r?\n/).map(s => s.split(',').map(f => f.trim().toLowerCase()));
+	const wheels = new Map(rows.filter(r => r[1]?.startsWith('wheel_')).map(r => [r[0], r[1]]));
+	const bindings = new Map<string, { name: string; scale: number }>();
+	for (const row of rows) {
+		const name = wheels.get(row[10]);
+		const scale = Number(row[11]);
+		if (row[3] === 'car' && name && scale > 0 && scale < 10) bindings.set(row[1], { name, scale });
+	}
+	return bindings;
+}
+
+export function readDff(bytes: Uint8Array, options: DffOptions = {}) {
 	const [clump] = chunks(bytes);
 	if (clump?.type !== 16) throw new Error('Not a RenderWare clump');
 	// Some PS2 clump lengths omit a trailing plugin per atomic. Bound by
@@ -66,16 +91,30 @@ export function readDff(bytes: Uint8Array) {
 		if (chunk.type === 20 && ++seen === count) break;
 	}
 	if (seen !== count) throw new Error('Missing DFF atomic');
-	const world = frames(frameList.data);
+	const bones = frames(frameList.data);
+	const names = new Set(bones.map(b => b.name));
+	const vehicle = names.has('chassis_hi');
+	const damageParts = [...names].filter(n => /_hi_ok[a-z]?$/.test(n) && names.has(n.replace('_ok', '_dam')))
+		.map(n => n.split('_hi_ok')[0]);
+	const extras = vehicle ? [...names].filter(n => /^extra\d+$/.test(n)).sort() : [];
 	const geometries = rest[0]?.type === 26 ? Array.from(chunks(rest[0].data)).slice(1) : [];
 	const positions: number[] = [], uv: number[] = [], indices: number[] = [];
 	const materials: ReturnType<typeof readMaterials> = [];
+	const parts: { frame: number; base: number; vertices: number; xyz: number; data: DataView; skin?: DataView }[] = [];
 	const sections: { materialIndex: number; firstIndex: number; numTriangles: number }[] = [];
 	for (const atomic of rest) {
 		if (atomic.type !== 20) continue;
-		const [info, inline] = chunks(atomic.data);
+		const [info, inline, extension] = chunks(atomic.data);
 		const a = view(info.data);
-		const m = world[a.getUint32(0, true)];
+		const frame = a.getUint32(0, true);
+		const bone = bones[frame];
+		const m = options.onlyFrame ? bone.local : bone.world;
+		if (options.onlyFrame && bone.name !== options.onlyFrame) continue;
+		if (vehicle && /_(vlo|lo)(_|$)/.test(bone.name)) continue;
+		if (extras.includes(bone.name) && !options.extras?.includes(bone.name)) continue;
+		const variant = /^(.*)_hi_(ok|dam)[a-z]?$/.exec(bone.name);
+		if (variant && damageParts.includes(variant[1]) &&
+			(variant[2] === 'dam') !== !!options.damaged?.includes(variant[1])) continue;
 		const geom = inline?.type === 15 ? inline : geometries[a.getUint32(4, true)];
 		if (!m || geom?.type !== 15) throw new Error('Invalid DFF atomic');
 		const [data, list] = chunks(geom.data);
@@ -91,6 +130,9 @@ export function readDff(bytes: Uint8Array) {
 			throw new Error('Invalid DFF geometry');
 		}
 		const base = positions.length / 3;
+		const plugins = inline?.type === 3 ? inline : extension;
+		const skin = plugins && Array.from(chunks(plugins.data)).find(c => c.type === 0x116);
+		parts.push({ frame, base, vertices, xyz, data: v, skin: skin ? view(skin.data) : undefined });
 		for (let i = 0; i < vertices; i++) {
 			const p = xyz + 12 * i;
 			positions.push(...transform(m, v.getFloat32(p, true), v.getFloat32(p + 4, true), v.getFloat32(p + 8, true), true));
@@ -115,9 +157,28 @@ export function readDff(bytes: Uint8Array) {
 			for (const index of group) indices.push(index);
 		});
 	}
+	if (options.wheel && vehicle) {
+		const { data, name, scale } = options.wheel;
+		const wheel = readDff(data, { onlyFrame: `${name}_l0` });
+		const slot = materials.length;
+		materials.push(...wheel.materials);
+		for (const bone of bones) {
+			if (!/^wheel_[lr][fbm]_dummy$/.test(bone.name)) continue;
+			const side = bone.name.startsWith('wheel_l') ? -1 : 1;
+			const base = positions.length / 3;
+			const start = indices.length;
+			for (let i = 0; i < wheel.positions.length; i += 3) {
+				const p = wheel.positions;
+				positions.push(...transform(bone.world, side * p[i] * scale, side * p[i + 1] * scale, p[i + 2] * scale, true));
+				uv.push(wheel.uv[i / 3 * 2], wheel.uv[i / 3 * 2 + 1]);
+			}
+			for (const idx of wheel.indices) indices.push(idx + base);
+			for (const s of wheel.sections) sections.push({ ...s, materialIndex: s.materialIndex + slot, firstIndex: s.firstIndex + start });
+		}
+	}
 	if (!indices.length) throw new Error('DFF: no extractable geometry');
 	return {
-		materials, numVertices: positions.length / 3, sections,
+		bones, parts, damageParts, extras, materials, numVertices: positions.length / 3, sections,
 		positions: Float32Array.from(positions), uv: Float32Array.from(uv), indices: Uint32Array.from(indices),
 	};
 }

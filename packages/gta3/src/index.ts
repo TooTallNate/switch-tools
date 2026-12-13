@@ -7,6 +7,11 @@
 import { trimGlyph, type BitmapFont, type RgbaImage } from '@tootallnate/bitmap-font';
 export * from './model.js';
 export * from './audio.js';
+export * from './animation.js';
+export * from './collision.js';
+export * from './icon.js';
+export * from './pose.js';
+export * from './data.js';
 import { chunks, text, view } from './rw.js';
 
 export function readDir(bytes: Uint8Array, size: number) {
