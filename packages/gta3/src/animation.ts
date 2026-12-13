@@ -10,11 +10,13 @@ export interface Key {
 	time: number;
 	rotation: number[];
 	translation?: number[];
+	scale?: number[];
 }
 
 export interface Track {
 	name: string;
 	keys: Key[];
+	boneId?: number;
 	child?: number;
 	sibling?: number;
 }
@@ -88,15 +90,24 @@ export function indexIfp(bytes: Uint8Array) {
 			const count = header.getUint32(28, true);
 			if (!count) continue;
 			const boneName = text(bone.data.subarray(0, 28));
-			const stride = keys?.type === 'KR00' ? 20 : keys?.type === 'KRT0' ? 32 : 0;
+			const stride = keys?.type === 'KR00' ? 20 : keys?.type === 'KRT0' ? 32 : keys?.type === 'KRTS' ? 44 : 0;
 			if (!stride || count * stride > keys.data.length) throw new Error(`Invalid IFP keys: ${name}/${boneName}`);
 			const v = view(keys.data);
 			duration = Math.max(duration, v.getFloat32(count * stride - 4, true));
 			channels.push({
 				name: boneName,
+				boneId: bone.data.length === 44 ? header.getInt32(40, true) : undefined,
 				child: bone.data.length >= 48 ? header.getInt32(40, true) : undefined,
 				sibling: bone.data.length >= 48 ? header.getInt32(44, true) : undefined,
-				read: () => Array.from({ length: count }, (_, j) => key(v, j * stride, stride === 32)),
+				read: () => Array.from({ length: count }, (_, j) => {
+					const p = j * stride;
+					const frame = key(v, p, stride >= 32);
+					if (stride === 44) {
+						frame.scale = [28, 32, 36].map(offset => v.getFloat32(p + offset, true));
+						frame.time = v.getFloat32(p + 40, true);
+					}
+					return frame;
+				}),
 			});
 		}
 		const load = (): Clip => ({

@@ -81,6 +81,8 @@ describe('GTA III PS2', () => {
 		const record = join(ascii('COLL'), words(104), new Uint8Array(64),
 			words(1), floats(2, 3, 4, 5), words(0, 0, 0, 0, 0));
 		expect(readCol(join(record, record))[1].spheres[0].center).toEqual([3, 4, 5]);
+		expect(readCol(join(record, new Uint8Array(2048 - record.length)))).toHaveLength(1);
+		expect(() => readCol(join(record, bytes(0, 0, 1)))).toThrow(/COLL/);
 		record[72] = 50;
 		expect(() => readCol(record)).toThrow(/Invalid COLL/);
 	});

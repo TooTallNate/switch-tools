@@ -6,6 +6,17 @@
 import { decodePsAdpcm, encodeWav } from '@tootallnate/ps-adpcm';
 import { view, text } from './rw.js';
 
+/** Vice City's SFX31 has an obsolete four-entry SDT but the RAW is
+ * just the same 80-byte silent SPU placeholder used in adjacent banks. */
+export function isSilentBank(data: Uint8Array): boolean {
+	if (data.length !== 80 || data[49] !== 1 || data[64] !== 7) return false;
+	return data.every((value, i) => {
+		if (i >= 66) return value === 0x77;
+		if (i === 16 || i === 32 || i === 48) return value === 12;
+		return i === 49 || i === 64 || value === 0;
+	});
+}
+
 export function readSdt(bytes: Uint8Array, size: number) {
 	const v = view(bytes);
 	const samples = [];

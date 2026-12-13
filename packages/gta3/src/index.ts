@@ -1,5 +1,5 @@
 /**
- * GTA III PS2. IMG v1 uses an external DIR in 2048-byte sectors.
+ * GTA III and Vice City PS2. IMG v1 uses an external DIR in 2048-byte sectors.
  * RenderWare chunk layouts: GTAMods Wiki, IMG archive, RenderWare binary
  * stream file, Geometry and Texture Dictionary; PS2 raster transfers and
  * CLUT addressing: aap/librw src/ps2/ps2raster.cpp.
@@ -45,6 +45,30 @@ export interface Ps2Texture {
 	decode(): RgbaImage;
 }
 
+// A Direct3D 8 paletted native survives in Vice City's jzgirla.txd.
+// RW D3D8 texture header, 256 RGBA entries, then size-prefixed mip levels.
+function d3d8Indexed(b: Uint8Array): Ps2Texture {
+	const v = view(b);
+	const width = v.getUint16(80, true), height = v.getUint16(82, true);
+	const name = text(b.subarray(8, 40));
+	const start = 88 + 1024 + 4;
+	if (!width || !height || b[84] !== 8 || !(v.getUint32(72, true) & 0x2000) ||
+		v.getUint32(start - 4, true) !== width * height || b.length < start + width * height) {
+		throw new Error(`Unsupported D3D8 raster: ${name}`);
+	}
+	return { name, width, height, depth: 8, decode() {
+		const data = new Uint8Array(width * height * 4);
+		for (let i = 0; i < width * height; i++) {
+			const p = 88 + b[start + i] * 4;
+			data[i * 4] = b[p];
+			data[i * 4 + 1] = b[p + 1];
+			data[i * 4 + 2] = b[p + 2];
+			data[i * 4 + 3] = b[p + 3];
+		}
+		return { width, height, data };
+	} };
+}
+
 /** One TXD can contain many natives. Only expand pixels for the one requested. */
 export function readTxd(bytes: Uint8Array): Ps2Texture[] {
 	const dictionary = chunks(bytes).next().value;
@@ -53,6 +77,10 @@ export function readTxd(bytes: Uint8Array): Ps2Texture[] {
 	for (const native of chunks(dictionary.data)) {
 		if (native.type !== 21) continue;
 		const [platform, label, , raster] = chunks(native.data);
+		if (view(platform.data).getUint32(0, true) === 8) {
+			textures.push(d3d8Indexed(platform.data));
+			continue;
+		}
 		if (text(platform.data.subarray(0, 4)) !== 'PS2') throw new Error('Expected PS2 texture');
 		const [header, pixels] = chunks(raster.data);
 		const h = view(header.data);
@@ -68,8 +96,13 @@ export function readTxd(bytes: Uint8Array): Ps2Texture[] {
 			(depth <= 8 && palette + (4 << depth) > data.length)) throw new Error(`Invalid PS2 raster: ${name}`);
 		textures.push({ name, width, height, depth, decode(): RgbaImage {
 			const rgba = new Uint8Array(width * height * 4);
-			const swizzled = depth === 8 && version !== 0;
-			const stride = Math.max(width, 16);
+			// Both games use version 2 transfers. GTA III writes PSMT4
+			// directly, Vice City transfers PSMCT16 at half width/height.
+			// TRXREG, not the raster version, distinguishes the two layouts.
+			const stride = Math.max(width, depth === 4 ? 32 : 16);
+			const swizzled = (depth === 8 && version !== 0) ||
+				(depth === 4 && skip && view(data).getUint16(32, true) * 2 === stride &&
+					view(data).getUint16(36, true) * 2 === Math.max(4, height));
 			for (let i = 0; i < width * height; i++) {
 				let p = skip + i * 4;
 				if (depth === 16) {
@@ -78,10 +111,7 @@ export function readTxd(bytes: Uint8Array): Ps2Texture[] {
 					rgba[i * 4 + 3] = word & 0x8000 ? 255 : 0;
 					continue;
 				}
-				if (depth === 4) {
-					const idx = (data[skip + (i >> 1)] >> (4 * (i & 1))) & 15;
-					p = palette + idx * 4;
-				} else if (depth === 8) {
+				if (depth === 4 || depth === 8) {
 					let index = i;
 					if (swizzled) {
 						const y = Math.floor(i / width);
@@ -90,8 +120,13 @@ export function readTxd(bytes: Uint8Array): Ps2Texture[] {
 						const ny = (y & 1) | ((y >> 1) & ~1);
 						index = ny * stride * 2 + nx * 4 + ((x >> 2) & 2) + ((y >> 1) & 1);
 					}
-					const idx = data[skip + index];
-					p = palette + 4 * ((idx & ~24) | (idx & 8) << 1 | (idx & 16) >> 1);
+					if (depth === 4) {
+						const idx = (data[skip + (index >> 1)] >> (4 * (index & 1))) & 15;
+						p = palette + idx * 4;
+					} else {
+						const idx = data[skip + index];
+						p = palette + 4 * ((idx & ~24) | (idx & 8) << 1 | (idx & 16) >> 1);
+					}
 				}
 				rgba[i * 4] = data[p];
 				rgba[i * 4 + 1] = data[p + 1];
@@ -105,28 +140,36 @@ export function readTxd(bytes: Uint8Array): Ps2Texture[] {
 }
 
 /**
- * FONTS.TXD/font1 is a 16-column sheet of 32×40 cells. The first
- * alphabet is upright, the second italic. Alias both cases to the
- * upright cells for the display face. Metrics inferred from ink bounds;
- * neither the title's custom joins nor its outline are part of this font.
+ * FONTS.TXD uses 16 columns of 32×40 cells. GTA III's first alphabet
+ * is upright and the second italic; Vice City's display face starts
+ * on row ten. Metrics are inferred from ink bounds. The display faces
+ * alias both cases to the same alphabet, unlike the sans and script.
  */
-export function displayFont(image: RgbaImage): BitmapFont {
+export function displayFont(image: RgbaImage, face: 'iii' | 'vc-display' | 'vc-sans' | 'vc-script' = 'iii'): BitmapFont {
 	if (image.width !== 512 || image.height !== 512) throw new Error('Expected GTA III font1 atlas');
 	const glyphs: BitmapFont['glyphs'] = [];
-	for (const char of ' !%+,-.0123456789:?ABCDEFGHIJKLMNOPQRSTUVWXYZ') {
-		const cp = char.charCodeAt(0), cell = cp - 32;
+	const display = face === 'iii' || face === 'vc-display';
+	// Vice City packs its HUD numerals and display capitals at the
+	// bottom of font1. The upper cells are an unrelated mixed-case face.
+	const letters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+	const punctuation = face === 'vc-display' ? ' :' : face === 'vc-script' ? ' !$%&\',-.:?' : ' !%+,-.:?';
+	for (const char of punctuation + '0123456789' + letters + (display ? '' : letters.toLowerCase())) {
+		const cp = char.charCodeAt(0);
+		const cell = face === 'vc-display' ? 144 + (cp >= 65 ? cp - 65 + 11 : cp - 48) : cp - 32;
 		const left = (cell % 16) * 32, top = Math.floor(cell / 16) * 40;
 		const coverage = new Uint8Array(32 * 40);
 		for (let i = 0; i < coverage.length; i++) {
 			const alpha = image.data[((top + (i >> 5)) * 512 + left + i % 32) * 4 + 3];
 			// Quantization noise at the far edge of otherwise empty cells.
-			coverage[i] = alpha < 80 ? 0 : alpha;
+			coverage[i] = cp === 32 || alpha < 80 ? 0 : alpha;
 		}
-		const glyph = trimGlyph({ codepoints: cp >= 65 ? [cp, cp + 32] : [cp], advance: 10,
+		const glyph = trimGlyph({ codepoints: display && cp >= 65 ? [cp, cp + 32] : [cp], advance: 10,
 			x: 0, y: 0, width: 32, height: 40, coverage });
 		glyph.x = 0;
 		if (glyph.width) glyph.advance = glyph.width + 1;
 		glyphs.push(glyph);
 	}
-	return { family: 'GTA III PS2 Display', emSize: 32, base: 32, lineHeight: 40, glyphs };
+	const family = { iii: 'GTA III PS2 Display', 'vc-display': 'Vice City PS2 Display',
+		'vc-sans': 'Vice City PS2 Sans', 'vc-script': 'Vice City PS2 Script' }[face];
+	return { family, emSize: 32, base: 32, lineHeight: 40, glyphs };
 }

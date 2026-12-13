@@ -4,6 +4,7 @@
  * in a Z-up frame hierarchy. Old clumps inline geometry in each atomic.
  */
 import { chunks, text, view } from './rw.js';
+import { readNative, type NativeSkin } from './native.js';
 
 export function transform(m: number[], x: number, y: number, z: number, translate: boolean) {
 	return [0, 1, 2].map(i => x * m[i] + y * m[i + 3] + z * m[i + 6] + (translate ? m[i + 9] : 0));
@@ -12,7 +13,8 @@ export function transform(m: number[], x: number, y: number, z: number, translat
 function frames(bytes: Uint8Array) {
 	const [info, ...extensions] = chunks(bytes);
 	const v = view(info.data);
-	const result: { name: string; parent: number; local: number[]; world: number[] }[] = [];
+	const result: { name: string; parent: number; local: number[]; world: number[]; id?: number; slot?: number }[] = [];
+	const slots = new Map<number, number>();
 	for (let i = 0; i < v.getUint32(0, true); i++) {
 		const offset = 4 + i * 56;
 		const parent = v.getInt32(offset + 48, true);
@@ -26,9 +28,18 @@ function frames(bytes: Uint8Array) {
 			matrix.push(...(parentWorld ? transform(parentWorld, x, y, z, j === 3) : [x, y, z]));
 		}
 		const ext = extensions[i]?.data;
-		const label = ext && Array.from(chunks(ext)).find(c => c.type === 0x253f2fe);
-		result.push({ name: label ? text(label.data).toLowerCase() : '', parent, local, world: matrix });
+		const plugins = ext ? Array.from(chunks(ext)) : [];
+		const label = plugins.find(c => c.type === 0x253f2fe);
+		const hanim = plugins.find(c => c.type === 0x11e);
+		const h = hanim && view(hanim.data);
+		if (h) {
+			for (let j = 0; j < h.getUint32(8, true); j++) {
+				slots.set(h.getInt32(20 + j * 12, true), h.getUint32(24 + j * 12, true));
+			}
+		}
+		result.push({ name: label ? text(label.data).toLowerCase() : '', parent, local, world: matrix, id: h?.getInt32(4, true) });
 	}
+	for (const bone of result) if (bone.id !== undefined) bone.slot = slots.get(bone.id);
 	return result;
 }
 
@@ -68,8 +79,8 @@ export function readWheelBindings(ide: string) {
 	const wheels = new Map(rows.filter(r => r[1]?.startsWith('wheel_')).map(r => [r[0], r[1]]));
 	const bindings = new Map<string, { name: string; scale: number }>();
 	for (const row of rows) {
-		const name = wheels.get(row[10]);
-		const scale = Number(row[11]);
+		const name = wheels.get(row.at(-2)!);
+		const scale = Number(row.at(-1));
 		if (row[3] === 'car' && name && scale > 0 && scale < 10) bindings.set(row[1], { name, scale });
 	}
 	return bindings;
@@ -100,7 +111,7 @@ export function readDff(bytes: Uint8Array, options: DffOptions = {}) {
 	const geometries = rest[0]?.type === 26 ? Array.from(chunks(rest[0].data)).slice(1) : [];
 	const positions: number[] = [], uv: number[] = [], indices: number[] = [];
 	const materials: ReturnType<typeof readMaterials> = [];
-	const parts: { frame: number; base: number; vertices: number; xyz: number; data: DataView; skin?: DataView }[] = [];
+	const parts: { frame: number; base: number; vertices: number; xyz: number; data: DataView; skin?: DataView; nativeSkin?: NativeSkin }[] = [];
 	const sections: { materialIndex: number; firstIndex: number; numTriangles: number }[] = [];
 	for (const atomic of rest) {
 		if (atomic.type !== 20) continue;
@@ -117,10 +128,30 @@ export function readDff(bytes: Uint8Array, options: DffOptions = {}) {
 			(variant[2] === 'dam') !== !!options.damaged?.includes(variant[1])) continue;
 		const geom = inline?.type === 15 ? inline : geometries[a.getUint32(4, true)];
 		if (!m || geom?.type !== 15) throw new Error('Invalid DFF atomic');
-		const [data, list] = chunks(geom.data);
+		const [data, list, ext] = chunks(geom.data);
 		const v = view(data.data);
 		const flags = v.getUint32(0, true), faces = v.getUint32(4, true), vertices = v.getUint32(8, true);
 		if (!faces || !vertices) continue;
+		if (flags & 0x1000000) {
+			const native = readNative(ext.data);
+			const base = positions.length / 3;
+			const local = native.positions;
+			if (base + local.length / 3 > 2000000) throw new Error('Too many native DFF vertices');
+			parts.push({ frame, base, vertices: local.length / 3, xyz: 0, data: new DataView(local.buffer), nativeSkin: native.skin });
+			for (let i = 0; i < local.length; i += 3) {
+				positions.push(...transform(m, local[i], local[i + 1], local[i + 2], true));
+				uv.push(native.uv[i / 3 * 2], native.uv[i / 3 * 2 + 1]);
+			}
+			const slots = readMaterials(list.data);
+			for (const section of native.sections) {
+				const material = slots[section.slot];
+				if (!material) throw new Error('Invalid native DFF material');
+				sections.push({ materialIndex: materials.length, firstIndex: indices.length, numTriangles: section.count / 3 });
+				materials.push(material);
+				for (let j = section.start; j < section.start + section.count; j++) indices.push(base + native.indices[j]);
+			}
+			continue;
+		}
 		const sets = ((flags >> 16) & 255) || (flags & 128 ? 2 : flags & 4 ? 1 : 0);
 		const tex = 28 + (flags & 8 ? vertices * 4 : 0);
 		const tris = tex + sets * vertices * 8;

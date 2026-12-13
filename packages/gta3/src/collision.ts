@@ -10,6 +10,9 @@ export function readCol(bytes: Uint8Array) {
 	const models = [];
 	const magic = (p: number) => p + 4 <= bytes.length && v.getUint32(p) === 0x434f4c4c;
 	for (let p = 0; p < bytes.length;) {
+		// Vice City's IMG directory gives whole sectors, not the exact
+		// collision file length. Only trust zero fill after a valid record.
+		if (p && bytes.length - p < 2048 && bytes[p] === 0 && bytes.subarray(p).every(b => b === 0)) break;
 		if (!magic(p)) throw new Error(`Missing COLL header at ${p}`);
 		let end = p + 8 + v.getUint32(p + 4, true);
 		// Some retail PEDS records are one byte short in the name padding.

@@ -34,16 +34,23 @@ function sample(track: Track, time: number, bind: number[], ifp: boolean) {
 	const [x, y, z, w] = q.map((v, i) => (ifp && i < 3 ? -v : v) / length);
 	const pos = a.translation?.map((v, i) => v + t * (b.translation![i] - v)) ?? bind.slice(9);
 	// Keep a walking actor in the viewport instead of moving across the map.
-	if (ifp && track.name.toLowerCase() === 'swaist') {
+	if (ifp && /^(swaist|root)$/i.test(track.name)) {
 		pos[0] = bind[9];
 		pos[1] = bind[10];
 	}
-	return [
+	const matrix = [
 		1 - 2 * (y*y + z*z), 2 * (x*y + w*z), 2 * (x*z - w*y),
 		2 * (x*y - w*z), 1 - 2 * (x*x + z*z), 2 * (y*z + w*x),
 		2 * (x*z + w*y), 2 * (y*z - w*x), 1 - 2 * (x*x + y*y),
 		...pos,
 	];
+	if (a.scale && b.scale) {
+		for (let i = 0; i < 3; i++) {
+			const scale = a.scale[i] * (1 - t) + b.scale[i] * t;
+			for (let j = 0; j < 3; j++) matrix[i * 3 + j] *= scale;
+		}
+	}
+	return matrix;
 }
 
 function skinMatrices(skin: DataView, clip: Clip, time: number) {
@@ -66,26 +73,33 @@ function skinMatrices(skin: DataView, clip: Clip, time: number) {
 
 export function poseDff(model: Model, clip: Clip, time: number, output: Float32Array) {
 	const tracks = new Map(clip.tracks.map(t => [t.name.toLowerCase(), t]));
+	const byId = new Map(clip.tracks.filter(t => t.boneId !== undefined).map(t => [t.boneId, t]));
 	const matrices: number[][] = [];
+	const joints: number[][] = [];
 	for (const bone of model.bones) {
-		const track = tracks.get(bone.name);
+		// Vice City's outer clump frame and the hierarchy root are both
+		// named Root. Only the inner (HAnim) one receives the root track.
+		const track = bone.id === -1 ? undefined : byId.get(bone.id) ?? tracks.get(bone.name);
 		const local = track?.keys.length ? sample(track, time, bone.local, true) : bone.local;
-		matrices.push(compose(matrices[bone.parent], local));
+		const world = compose(matrices[bone.parent], local);
+		matrices.push(world);
+		if (bone.slot !== undefined) joints[bone.slot] = world;
 	}
-	for (const { frame, base, vertices, xyz, data, skin } of model.parts) {
-		const palette = skin && skinMatrices(skin, clip, time);
+	for (const { frame, base, vertices, xyz, data, skin, nativeSkin } of model.parts) {
+		const palette = nativeSkin ? nativeSkin.inverse.map((inv, i) => compose(joints[i], inv))
+			: skin && skinMatrices(skin, clip, time);
 		for (let i = 0; i < vertices; i++) {
 			const p = xyz + 12 * i, target = (base + i) * 3;
 			const x = data.getFloat32(p, true), y = data.getFloat32(p + 4, true), z = data.getFloat32(p + 8, true);
-			if (!skin || !palette) {
+			if (!palette) {
 				output.set(transform(matrices[frame], x, y, z, true), target);
 				continue;
 			}
 			output.fill(0, target, target + 3);
 			for (let j = 0; j < 4; j++) {
-				const weight = skin.getFloat32(8 + 4 * vertices + 16 * i + 4 * j, true);
+				const weight = nativeSkin ? nativeSkin.weights[i * 4 + j] : skin!.getFloat32(8 + 4 * vertices + 16 * i + 4 * j, true);
 				if (!weight) continue;
-				const joint = palette[skin.getUint8(8 + 4 * i + j)];
+				const joint = palette[nativeSkin ? nativeSkin.joints[i * 4 + j] : skin!.getUint8(8 + 4 * i + j)];
 				const point = transform(joint, x, y, z, true);
 				for (let k = 0; k < 3; k++) output[target + k] += point[k] * weight;
 			}

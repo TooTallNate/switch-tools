@@ -5,9 +5,22 @@
  */
 import { text, view } from './rw.js';
 
-export function readGxt(b: Uint8Array) {
+export function readGxt(b: Uint8Array): Record<string, string> {
 	const v = view(b);
 	const end = 8 + v.getUint32(4, true);
+	// Vice City prefixes the main and mission dictionaries with TABL.
+	// Only the main table omits the repeated eight-byte name at its offset.
+	if (text(b.subarray(0, 4)) === 'TABL') {
+		if (end > b.length || (end - 8) % 12) throw new Error('Invalid GXT table directory');
+		const all: Record<string, string> = Object.create(null);
+		for (let p = 8; p < end; p += 12) {
+			const name = text(b.subarray(p, p + 8));
+			const start = v.getUint32(p + 8, true) + (name === 'MAIN' ? 0 : 8);
+			if (start < end || text(b.subarray(start, start + 4)) !== 'TKEY') throw new Error(`Invalid GXT table ${name}`);
+			for (const [key, value] of Object.entries(readGxt(b.subarray(start)))) all[`${name}/${key}`] = value;
+		}
+		return all;
+	}
 	if (text(b.subarray(0, 4)) !== 'TKEY' || (end - 8) % 12 || text(b.subarray(end, end + 4)) !== 'TDAT') {
 		throw new Error('Invalid GXT directory');
 	}
