@@ -139,7 +139,7 @@ import {
 import { encodeWavBlob } from '@tootallnate/dsp-adpcm';
 import { parseZip, type ZipEntry } from './zip';
 import { isSevenZip } from '@tootallnate/sevenzip';
-import { sevenZipEntries } from './sevenzip';
+import { sevenZipEntries, type DiscEntry } from './sevenzip';
 import { txdNode, pssNode } from './gta3';
 import { parseUnityFs, type UnityFsNode } from './unityfs';
 import {
@@ -224,7 +224,7 @@ import {
 import { findXdvdfsPartition, parseXiso, type XisoEntry } from '@tootallnate/xiso';
 import { makeHaloMapNode } from './halo';
 import { makeCdImageNode, makePbpNode } from './psx';
-import { blobSectorReader, detectIsoImage, hasSync, RAW_SECTOR_SIZE } from '@tootallnate/iso9660';
+import { blobSectorReader, detectIsoImage, hasSync, openIso9660, RAW_SECTOR_SIZE } from '@tootallnate/iso9660';
 import { isMk64Rom, makeMk64KartSpritesNode } from './mk64-karts';
 
 // ----- Node types -----
@@ -2783,7 +2783,7 @@ async function romfsEntriesToNodes(
 
 // ----- ZIP / 7z -----
 
-type ArchiveEntry = Pick<ZipEntry, 'name' | 'size' | 'isDirectory' | 'data'>;
+type ArchiveEntry = Pick<ZipEntry, 'name' | 'size' | 'isDirectory' | 'data'> & Pick<DiscEntry, 'prefix'>;
 
 function makeZipNode(
 	id: string,
@@ -2953,13 +2953,21 @@ export function splitFileGroups(names: readonly string[]): Map<string, string[]>
  * direct slice of the source blob — zero copy. For DEFLATE entries
  * this triggers a one-shot in-memory inflate.
  */
+const compressedDiscs = new WeakSet<Blob>();
+
 function lazyBlobFromZip(entry: ArchiveEntry): Blob {
 	let cached: Promise<Blob> | null = null;
-	const resolve = () => {
+	let prefix: Promise<Blob> | undefined;
+	const resolve = (end = entry.size) => {
+		if (entry.prefix && end <= entry.prefix.size && (prefix || !cached)) {
+			return prefix ??= entry.prefix.read();
+		}
 		if (!cached) cached = entry.data();
 		return cached;
 	};
-	return makeLazyBlob(entry.size, resolve);
+	const blob = makeLazyBlob(entry.size, resolve);
+	if (entry.prefix) compressedDiscs.add(blob);
+	return blob;
 }
 
 /**
@@ -2975,7 +2983,7 @@ function lazyBlobFromZip(entry: ArchiveEntry): Blob {
  * Note: `slice()` returns another lazy facade, so chained slices
  * still don't trigger resolution until something reads bytes.
  */
-function makeLazyBlob(size: number, resolve: () => Promise<Blob>): Blob {
+function makeLazyBlob(size: number, resolve: (end?: number) => Promise<Blob>): Blob {
 	const facade = {
 		size,
 		type: '',
@@ -3023,9 +3031,9 @@ function makeLazyBlob(size: number, resolve: () => Promise<Blob>): Blob {
 			const e = clampInt(end ?? size);
 			const lo = Math.min(Math.max(s < 0 ? size + s : s, 0), size);
 			const hi = Math.min(Math.max(e < 0 ? size + e : e, lo), size);
-			return makeLazyBlob(hi - lo, async () => {
-				const blob = await resolve();
-				return blob.slice(lo, hi, contentType);
+			return makeLazyBlob(hi - lo, async (end = hi - lo) => {
+				const blob = await resolve(lo + end);
+				return blob.slice(lo, lo + end, contentType);
 			});
 		},
 	};
@@ -8505,13 +8513,23 @@ function makeIsoNode(
 					await blob.slice(0, 0x220).arrayBuffer(),
 				);
 				if (!isGcmMagic(head)) {
-					// Xbox / Xbox 360 (XDVDFS), extract-xiso or redump layout.
-					const partition = await findXdvdfsPartition(blob);
-					if (partition !== null) return makeXisoNode(id, name, blob, ctx, partition);
-					// ISO 9660 (PlayStation and PC CDs), cooked or raw sectors.
 					const sectorSize = await detectIsoImage(blob);
+					// Xbox redumps can have a DVD-Video partition ahead of the
+					// actual game. Avoid probing 387 MiB into a compressed ISO
+					// when the root listing already rules out a video partition.
+					const compressed = compressedDiscs.has(blob);
+					let probeXbox = !compressed || sectorSize === null;
+					if (compressed && sectorSize !== null) {
+						const iso = await openIso9660(blobSectorReader(blob, sectorSize));
+						probeXbox = (await iso.readDirectory()).some(e => e.isDirectory && /^video_ts$/i.test(e.name));
+					}
+					if (probeXbox) {
+						const partition = await findXdvdfsPartition(blob);
+						if (partition !== null) return makeXisoNode(id, name, blob, ctx, partition);
+					}
 					if (sectorSize === null) return null;
-					return makeCdImageNode(id, name, blob, blobSectorReader(blob, sectorSize), (cid, cname, cblob) => childNodeFor(cid, cname, cblob, ctx));
+					return makeCdImageNode(id, name, blob, blobSectorReader(blob, sectorSize), (cid, cname, cblob) =>
+						childNodeFor(cid, cname, cblob, ctx, { skipMagicSniff: compressed }));
 				}
 				const nkit = parseNkitInfo(head);
 				const format = nkit

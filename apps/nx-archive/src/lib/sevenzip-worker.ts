@@ -1,10 +1,14 @@
 /// <reference lib="webworker" />
 /** WORKERFS seeks in the input File; large outputs go straight to OPFS. */
-import { runSevenZip } from '@tootallnate/sevenzip';
+import { readSevenZipPrefix, runSevenZip } from '@tootallnate/sevenzip';
 
-self.onmessage = async ({ data: { source, paths, output } }) => {
+self.onmessage = async ({ data: { source, paths, output, prefix } }) => {
 	let writer: FileSystemSyncAccessHandle | undefined;
 	try {
+		if (prefix) {
+			self.postMessage({ result: await readSevenZipPrefix(source, paths[0], prefix) });
+			return;
+		}
 		if (output) writer = await output.createSyncAccessHandle();
 		const result = await runSevenZip(source, paths, writer && {
 			write(bytes) {

@@ -638,7 +638,15 @@ function ArchiveApp() {
     }),
     [opened],
   )
-  const library = useMediaLibrary(opened?.root ?? null, fileKey, libraryBase, libraryEnv)
+  // A 7z library scan extracts large members. Opening in Files should
+  // only list them. Keep an already requested scan alive across tab changes.
+  const root = opened?.root ?? null
+  const [requestedLibrary, setRequestedLibrary] = useState<Node | null>(null)
+  useEffect(() => {
+    setRequestedLibrary(previous => viewMode === "library" || previous === root ? root : null)
+  }, [root, viewMode])
+  const deferScan = root?.kind === "7z" && viewMode === "files" && requestedLibrary !== root
+  const library = useMediaLibrary(deferScan ? null : root, fileKey, libraryBase, libraryEnv)
 
   const selectById = useCallback(
     async (id: string | null) => {

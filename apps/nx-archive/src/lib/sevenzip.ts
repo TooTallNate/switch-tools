@@ -1,6 +1,6 @@
 /// <reference lib="dom.asynciterable" />
 /** Release the decoder and its WASM dictionary after each listing or block. */
-import { parseSevenZip, type SevenZipRunner } from '@tootallnate/sevenzip';
+import { parseSevenZip, type SevenZipEntry } from '@tootallnate/sevenzip';
 import { materialize } from './psx';
 
 // Chrome can reject memory-backed Blobs after only a few hundred MiB.
@@ -47,7 +47,7 @@ async function openScratch() {
 	});
 }
 
-const runInWorker: SevenZipRunner = async (source, paths, size) => {
+async function runInWorker(source: Blob, paths?: string[], size?: number, prefix?: number) {
 	let output: FileSystemFileHandle | undefined;
 	if (size && size >= 128 * 1024 * 1024 && typeof navigator.storage?.getDirectory === 'function' && navigator.locks) {
 		const dir = await (scratch ??= openScratch());
@@ -58,14 +58,28 @@ const runInWorker: SevenZipRunner = async (source, paths, size) => {
 		return await new Promise<Blob>((resolve, reject) => {
 			worker.onmessage = ({ data }) => data.error ? reject(new Error(data.error)) : resolve(data.result);
 			worker.onerror = (event) => reject(new Error(event.message || '7z worker failed'));
-			worker.postMessage({ source, paths, output });
+			worker.postMessage({ source, paths, output, prefix });
 		});
 	} finally {
 		worker.terminate();
 	}
-};
+}
 
-export async function sevenZipEntries(blob: Blob) {
+export interface DiscEntry extends SevenZipEntry {
+	prefix?: { size: number; read: () => Promise<Blob> };
+}
+
+export async function sevenZipEntries(blob: Blob): Promise<DiscEntry[]> {
 	const browser = typeof Worker !== 'undefined' && typeof navigator !== 'undefined' && !('Bun' in globalThis);
-	return parseSevenZip(await materialize(blob), browser ? runInWorker : undefined);
+	const source = await materialize(blob);
+	const entries: DiscEntry[] = await parseSevenZip(source, browser ? runInWorker : undefined);
+	// PS2 directories normally fit in the first few hundred sectors. Stop
+	// decoding after a small window; only a later payload read needs OPFS.
+	const size = 2 * 1024 * 1024;
+	for (const entry of entries) {
+		if (browser && entry.size > size && /\.iso$/i.test(entry.name)) {
+			entry.prefix = { size, read: () => runInWorker(source, [entry.name], undefined, size) };
+		}
+	}
+	return entries;
 }

@@ -87,9 +87,10 @@ export function pssNode(id: string, name: string, blob: Blob): Node {
 	]);
 }
 
-export function gtaDisc(files: Map<string, Blob>) {
+export function gtaDisc(files: Map<string, Blob>, loadIdeDirectories: () => Promise<void>) {
 	let ide: Promise<Map<string, string>> | undefined;
 	const bindings = async () => {
+		await loadIdeDirectories();
 		const map = new Map<string, string>();
 		for (const [path, blob] of files) {
 			if (path.endsWith('.ide')) for (const [key, value] of readIde(await blob.text())) map.set(key, value);

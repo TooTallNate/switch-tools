@@ -19,7 +19,7 @@ import {
 	entryDataSize,
 	isCddaEntry,
 	isRawEntry,
-	parseIso9660,
+	openIso9660,
 	RAW_SECTOR_SIZE,
 	USER_SECTOR_SIZE,
 	readUserSectors,
@@ -261,36 +261,67 @@ function looseAudioTracks(id: string, reader: SectorReader, tracks: CdTrack[], e
 
 /** Children of a disc: its ISO 9660 tree plus any loose CD audio tracks. */
 export async function psxDiscChildren(id: string, reader: SectorReader, tracks: CdTrack[], childFor: ChildFor): Promise<Node[]> {
-	const iso = await parseIso9660(reader);
-	const gta = iso.entries.some(e => /^models\/gta3\.dir$/i.test(e.path))
-		? gtaDisc(new Map(iso.entries.filter(e => !e.isDirectory).map(e =>
-			[e.path.toLowerCase(), new SectorFileBlob(reader, e.lba, false, 0, entryDataSize(e, reader))])))
-		: undefined;
-	type Dir = { dirs: Map<string, Dir>; files: IsoEntry[] };
-	const root: Dir = { dirs: new Map(), files: [] };
-	for (const e of iso.entries) {
-		let d = root;
-		const parts = e.path.split('/');
-		for (const p of parts.slice(0, -1)) {
-			let next = d.dirs.get(p);
-			if (!next) d.dirs.set(p, (next = { dirs: new Map(), files: [] }));
-			d = next;
+	const iso = await openIso9660(reader);
+	const listings = new Map<IsoEntry, Promise<IsoEntry[]>>();
+	const filesByPath = new Map<string, Blob>();
+	const list = (dir: IsoEntry) => {
+		let result = listings.get(dir);
+		if (!result) {
+			result = iso.readDirectory(dir).then(entries => {
+				for (const e of entries) {
+					if (!e.isDirectory) filesByPath.set(e.path.toLowerCase(),
+						new SectorFileBlob(reader, e.lba, false, 0, entryDataSize(e, reader)));
+				}
+				return entries;
+			});
+			listings.set(dir, result);
 		}
-		if (e.isDirectory) {
-			if (!d.dirs.has(e.name)) d.dirs.set(e.name, { dirs: new Map(), files: [] });
-		} else {
-			d.files.push(e);
-		}
-	}
-	const build = async (dirId: string, d: Dir): Promise<Node[]> => {
-		const dirs = [...d.dirs.keys()].sort(compareNames).map((n) => directoryNode(`${dirId}/${n}`, n, () => build(`${dirId}/${n}`, d.dirs.get(n)!)));
-		const files = await Promise.all(d.files.sort((a, b) => compareNames(a.name, b.name)).map((e) =>
-			gta?.(`${dirId}/${e.name}`, e.path.toLowerCase(), e.name,
-				new SectorFileBlob(reader, e.lba, false, 0, entryDataSize(e, reader))) ?? fileNode(dirId, reader, e, childFor)));
+		return result;
+	};
+	const root = await list(iso.root);
+	const models = root.find(e => e.isDirectory && e.name.toLowerCase() === 'models');
+	// IDE bindings live outside MODELS. Fetch those two directories only
+	// when a model actually needs its textures, regardless of tree order.
+	const gta = models && gtaDisc(filesByPath, async () => {
+		const data = root.find(e => e.isDirectory && e.name.toLowerCase() === 'data');
+		if (!data) return;
+		const maps = (await list(data)).find(e => e.isDirectory && e.name.toLowerCase() === 'maps');
+		if (maps) await list(maps);
+	});
+	const build = async (dirId: string, dir: IsoEntry, parents: number[]): Promise<Node[]> => {
+		if (parents.length > 32 || parents.includes(dir.lba)) return [];
+		const entries = await list(dir);
+		const dirs = entries.filter(e => e.isDirectory).sort((a, b) => compareNames(a.name, b.name)).map(e => {
+			const childId = `${dirId}/${e.name}`;
+			return directoryNode(childId, e.name, () => build(childId, e, [...parents, dir.lba]));
+		});
+		// Only GTA companion formats outside MODELS need a cross-directory
+		// lookup, and the GTA3 volume label already identifies retail discs.
+		const gtaVolume = /^gta3$/i.test(iso.volumeId);
+		if (models && !gtaVolume && /^(audio|anim)(\/|$)/i.test(dir.path) &&
+			entries.some(e => /\.(vb|sdt|img)$/i.test(e.name))) await list(models);
+		const dispatch = gtaVolume || filesByPath.has('models/gta3.dir') ? gta : undefined;
+		const files = await Promise.all(entries.filter(e => !e.isDirectory).sort((a, b) => compareNames(a.name, b.name)).map(e => {
+			const path = e.path.toLowerCase();
+			return dispatch?.(`${dirId}/${e.name}`, path, e.name, filesByPath.get(path)!) ?? fileNode(dirId, reader, e, childFor);
+		}));
 		return [...dirs, ...files];
 	};
-	const children = await build(id, root);
-	const loose = looseAudioTracks(`${id}/CD audio`, reader, tracks, iso.entries);
+	const children = await build(id, iso.root, []);
+	if (!tracks.some(t => t.audio)) return children;
+	// Only multi-track discs need the complete set of CD-DA references.
+	const covered: IsoEntry[] = [];
+	const seen = new Set<number>();
+	async function collect(dir: IsoEntry, depth: number) {
+		if (depth > 32 || seen.has(dir.lba)) return;
+		seen.add(dir.lba);
+		for (const e of await list(dir)) {
+			if (e.isDirectory) await collect(e, depth + 1);
+			else if (isCddaEntry(e)) covered.push(e);
+		}
+	}
+	await collect(iso.root, 0);
+	const loose = looseAudioTracks(`${id}/CD audio`, reader, tracks, covered);
 	if (loose.length) children.push(directoryNode(`${id}/CD audio`, 'CD audio', async () => loose));
 	return children;
 }
