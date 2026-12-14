@@ -26,7 +26,10 @@ import {
 	type ParsedBffnt,
 	type RenderableBffnt,
 } from '@tootallnate/bffnt';
-import { bitmapFontToBmfontZip, bitmapFontToTtf, readBmfontFiles } from '@tootallnate/bitmap-font';
+import { readBmfontFiles } from '@tootallnate/bitmap-font';
+import type { ParsedBmFont } from '@tootallnate/bmfont';
+import { findNodeById } from './unity-external';
+import type { Node as ArchiveNode } from './archive';
 import { parseBars, type ParsedBars } from '@tootallnate/bars';
 import { parseBfsar, type ParsedBfsar } from '@tootallnate/bfsar';
 import {
@@ -2248,22 +2251,38 @@ export function fontFamilyFromFileName(name: string): string {
 	return name.replace(/\.[^.]+$/, '') || name;
 }
 
-/** A BFFNT as a TrueType font, its glyphs traced into outlines. */
-export function bffntToTtf(view: BffntView, family: string): Uint8Array {
-	return bitmapFontToTtf(toBitmapFont(view.renderable, family));
+/** Both bitmap formats use a single glyph model for rendering thumbnails and exporting. */
+export function bffntBitmapFont(view: BffntView, family: string) {
+	return toBitmapFont(view.renderable, family);
 }
 
-/** A BFFNT as a zipped AngelCode BMFont (text `.fnt` + PNG pages). */
-export function bffntToBmfontZip(view: BffntView, family: string): Uint8Array {
-	return bitmapFontToBmfontZip(toBitmapFont(view.renderable, family), family);
+/** Match page paths by basename, retaining the descriptor's spelling for export. */
+export async function resolveBmfontPages(node: ArchiveNode, root: ArchiveNode | null, parsed: ParsedBmFont) {
+	const pages = new Map<string, Blob>();
+	const slash = node.id.lastIndexOf('/');
+	if (!root || slash <= 0) return pages;
+	const parent = await findNodeById(root, node.id.slice(0, slash));
+	if (!parent?.getChildren) return pages;
+	const siblings = parent._children ?? (parent._children = await parent.getChildren());
+	const key = (name: string) => name.replace(/\\/g, '/').split('/').pop()!.toLowerCase();
+	const byName = new Map(siblings.map(child => [key(child.name), child]));
+	for (const name of parsed.pages) {
+		const child = byName.get(key(name));
+		if (child?.blob) {
+			try {
+				pages.set(name, await child.blob());
+			} catch {
+				// The preview offers a file picker for unresolved pages.
+			}
+		}
+	}
+	return pages;
 }
 
-/**
- * A BMFont as a TrueType font. `files` holds the descriptor (under
- * `descriptorName`) and its pages, by file name.
- */
-export function bmfontToTtf(files: Map<string, Uint8Array>, descriptorName: string): Uint8Array {
-	return bitmapFontToTtf(readBmfontFiles(files, descriptorName));
+export async function bmfontBitmapFont(name: string, descriptor: Uint8Array, pages: Map<string, Blob>) {
+	const files = new Map<string, Uint8Array>([[name, descriptor]]);
+	for (const [file, page] of pages) files.set(file, new Uint8Array(await page.arrayBuffer()));
+	return readBmfontFiles(files, name);
 }
 
 // ----- BARS preview (Switch / Wii U audio resource archive) -----

@@ -12,7 +12,12 @@ import { decodeDataTexture } from '~/lib/data-textures';
 import * as THREE from 'three';
 
 import type { Node } from '../archive';
+import { parseBmfont, type BitmapFont } from '@tootallnate/bitmap-font';
 import {
+	bffntBitmapFont,
+	bmfontBitmapFont,
+	parseBffntForView,
+	resolveBmfontPages,
 	parseBntxForView,
 	parseBtiForView,
 	parseFf7TexForView,
@@ -39,7 +44,7 @@ import { makeObjectUrl } from '../object-url';
 import { loadNu3FontView, onDark } from '../pokken';
 
 /** Bump to regenerate cached thumbnails. */
-export const THUMB_VERSION = 42;
+export const THUMB_VERSION = 43;
 const SIZE = 256;
 
 export interface ThumbResult {
@@ -321,6 +326,35 @@ async function audioThumb(blob: Blob): Promise<{ png: Blob; durationSec: number 
 
 // ---- fonts ----
 
+/** A specimen from the bitmap coverage itself, without tracing or loading an outline font. */
+async function bitmapFontThumb(font: BitmapFont) {
+	const ink = font.glyphs.filter(g => g.width && g.height);
+	const sample = [...'AaB123'].map(ch => ink.find(g => g.codepoints.includes(ch.charCodeAt(0)))).filter(g => !!g);
+	const glyphs = sample.length ? sample : ink.slice(0, 6);
+	if (!glyphs.length) return;
+	const width = glyphs.reduce((sum, g) => sum + g.width + 2, 0);
+	const top = Math.min(...glyphs.map(g => g.y));
+	const height = Math.max(...glyphs.map(g => g.y + g.height)) - top;
+	const scale = Math.min((SIZE - 24) / width, 96 / height);
+	const out = canvas(SIZE, 128);
+	const ctx = ctx2d(out);
+	ctx.fillStyle = '#0a0a0a';
+	ctx.fillRect(0, 0, SIZE, 128);
+	ctx.imageSmoothingEnabled = scale < 1;
+	let x = (SIZE - width * scale) / 2;
+	for (const g of glyphs) {
+		const src = canvas(g.width, g.height);
+		const gc = ctx2d(src);
+		const image = gc.createImageData(g.width, g.height);
+		image.data.fill(255);
+		for (let i = 0; i < g.coverage.length; i++) image.data[i * 4 + 3] = g.coverage[i];
+		gc.putImageData(image, 0, 0);
+		ctx.drawImage(src, x, (128 - height * scale) / 2 + (g.y - top) * scale, g.width * scale, g.height * scale);
+		x += (g.width + 2) * scale;
+	}
+	return toPng(out);
+}
+
 let fontSeq = 0;
 
 async function fontThumb(node: Node): Promise<{ png: Blob; family?: string }> {
@@ -543,6 +577,17 @@ export class ThumbnailService {
 				return { png: r.png, info: { durationSec: r.durationSec } };
 			}
 			case 'font': {
+				if (item.previewKind === 'bmfont-info') {
+					const descriptor = new Uint8Array(await (await node.blob!()).arrayBuffer());
+					const parsed = parseBmfont(descriptor);
+					const pages = await resolveBmfontPages(node, this.root, parsed);
+					if (!pages.size || parsed.pages.some(name => !/\.(png|tga)$/i.test(name))) return {};
+					return { png: await bitmapFontThumb(await bmfontBitmapFont(node.name, descriptor, pages)) };
+				}
+				if (item.previewKind === 'bffnt-info') {
+					const view = await parseBffntForView(await node.blob!());
+					return { png: await bitmapFontThumb(bffntBitmapFont(view, node.name)) };
+				}
 				if (item.previewKind === 'nu3-font') {
 					const v = await loadNu3FontView(node, this.root);
 					return { png: await rgbaThumb(onDark(v.sample)) };

@@ -3,7 +3,8 @@
  * IDE records bind DFF names to TXD dictionaries across directories.
  * Keep lookups scoped to this disc, not the globally open file.
  */
-import { bitmapFontToTtf, encodePng } from '@tootallnate/bitmap-font';
+import { bitmapFontDescriptor, encodePng } from '@tootallnate/bitmap-font';
+import { writeBmfontText } from '@tootallnate/bmfont';
 import { decodePsAdpcm, encodeWav } from '@tootallnate/ps-adpcm';
 import { decodeVb, displayFont, readDff, readDir, readIde, readSdt, readTxd } from '@tootallnate/gta3';
 import {
@@ -79,9 +80,14 @@ export function txdNode(id: string, name: string, blob: Blob): Node {
 			names.add(label);
 			nodes.push(decoded(id, `${label}.png`, 'PS2 raster', async () => binary(encodePng(texture.decode()), 'image/png')));
 			if (/^fonts\.txd$/i.test(name) && texture.width === 512 && texture.height === 512) {
+				// Describe the original sibling PNG. Sample rendering, atlas
+				// display and conversion now use the regular BMFont pipeline.
 				const add = (file: string, face: Parameters<typeof displayFont>[1]) =>
-					nodes.push(decoded(id, `${file}.ttf`, 'Traced bitmap font', async () =>
-						binary(bitmapFontToTtf(displayFont(texture.decode(), face)), 'font/ttf')));
+					nodes.push(decoded(id, `${file}.fnt`, 'BMFont', async () => {
+						const font = displayFont(texture.decode(), face);
+						const descriptor = bitmapFontDescriptor(font, texture.width, texture.height, [`${label}.png`], font.placements);
+						return new Blob([writeBmfontText(descriptor)], { type: 'text/plain' });
+					}));
 				if (label === 'font1' && vice) {
 					add('Vice City PS2 Display', 'vc-display');
 					add('Vice City PS2 Sans', 'vc-sans');

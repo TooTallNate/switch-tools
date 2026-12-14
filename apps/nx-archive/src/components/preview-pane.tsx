@@ -158,6 +158,7 @@ import {
   rewriteHtml,
 } from "~/lib/htdocs"
 import type { RenderableBffnt } from "@tootallnate/bffnt"
+import { bitmapFontToBmfontZip, bitmapFontToTtf, type BitmapFont } from "@tootallnate/bitmap-font"
 import {
   parseBmfont,
   type ParsedBmFont,
@@ -225,9 +226,9 @@ import {
   parseBarsForView,
   parseBarslistForView,
   parseBffntForView,
-  bffntToBmfontZip,
-  bffntToTtf,
-  bmfontToTtf,
+  bffntBitmapFont,
+  bmfontBitmapFont,
+  resolveBmfontPages,
   fontFamilyFromFileName,
   parseBfsarForView,
   parseBfstmForAudioView,
@@ -4027,24 +4028,7 @@ function BffntPreview({ node }: { node: Node }) {
       <div className="flex flex-col gap-5 p-5">
         <SectionHeader title="BFFNT — Switch bitmap font" />
 
-        <div className="flex flex-wrap gap-2">
-          <FontExportButton
-            fileName={`${family}.ttf`}
-            label="Download as .ttf"
-            make={() => bffntToTtf(v, family)}
-          />
-          <FontExportButton
-            fileName={`${family}.zip`}
-            label="Download as BMFont (.fnt + .png)"
-            make={() => bffntToBmfontZip(v, family)}
-            variant="outline"
-          />
-        </div>
-        <p className="-mt-3 text-xs text-muted-foreground">
-          The .ttf has outlines traced from the glyph bitmaps, so it works in
-          CSS, canvas and design tools. BMFont is the common bitmap font
-          format read by game engines and libraries like Phaser and PixiJS.
-        </p>
+        <BitmapFontExports family={family} load={() => bffntBitmapFont(v, family)} />
 
         <KvBlock title="Font">
           <KvRow k="Cell size" v={`${tglp.cellWidth} × ${tglp.cellHeight} px`} />
@@ -4080,6 +4064,37 @@ function BffntPreview({ node }: { node: Node }) {
         <BffntAtlasSection font={v.renderable} formatName={v.formatName} />
       </div>
     </ScrollArea>
+  )
+}
+
+function BitmapFontExports({ family, load, disabled }: {
+  family: string
+  load: () => BitmapFont | Promise<BitmapFont>
+  disabled?: boolean
+}) {
+  return (
+    <>
+      <div className="flex flex-wrap gap-2">
+        <FontExportButton
+          fileName={`${family}.ttf`}
+          label="Download as .ttf"
+          disabled={disabled}
+          make={async () => bitmapFontToTtf(await load())}
+        />
+        <FontExportButton
+          fileName={`${family}.zip`}
+          label="Download as BMFont (.fnt + .png)"
+          variant="outline"
+          disabled={disabled}
+          make={async () => bitmapFontToBmfontZip(await load(), family)}
+        />
+      </div>
+      <p className="-mt-3 text-xs text-muted-foreground">
+        {disabled
+          ? "Load all atlas pages below to export this font."
+          : "TrueType traces the glyphs into outlines. BMFont keeps the bitmap glyphs and their spacing."}
+      </p>
+    </>
   )
 }
 
@@ -4334,7 +4349,7 @@ function BmfontPreview({
     const pageBlobs: (Blob | null)[] = parsed.pages.map(() => null)
     const images: (HTMLImageElement | null)[] = await Promise.all(
       parsed.pages.map(async (name, i) => {
-        const sibling = siblings.get(bmfontPageKey(name))
+        const sibling = siblings.get(name)
         if (!sibling) return null
         // Page atlas blobs may come back as lazy facades (RomFS
         // / ZIP / IoStore entries) instead of real `Blob`
@@ -4401,26 +4416,18 @@ function BmfontPreview({
       <div className="flex flex-col gap-5 p-5">
         <SectionHeader title="BMFont — AngelCode bitmap font" />
 
-        <div className="flex flex-wrap items-center gap-2">
-          <FontExportButton
-            fileName={`${fontFamilyFromFileName(node.name)}.ttf`}
-            label="Download as .ttf"
-            disabled={missingPageIndices.length > 0}
-            make={async () => {
-              const files = new Map<string, Uint8Array>([[node.name, v.descriptorBytes]])
-              for (let i = 0; i < v.parsed.pages.length; i++) {
-                const page = manualPages.get(i)?.file ?? v.pageBlobs[i]
-                if (page) files.set(v.parsed.pages[i], new Uint8Array(await page.arrayBuffer()))
-              }
-              return bmfontToTtf(files, node.name)
-            }}
-          />
-          <span className="text-xs text-muted-foreground">
-            {missingPageIndices.length > 0
-              ? "Needs every page atlas (see below)."
-              : "Outlines traced from the glyph bitmaps."}
-          </span>
-        </div>
+        <BitmapFontExports
+          family={fontFamilyFromFileName(node.name)}
+          disabled={missingPageIndices.length > 0}
+          load={() => {
+            const pages = new Map<string, Blob>()
+            v.parsed.pages.forEach((name, i) => {
+              const page = manualPages.get(i)?.file ?? v.pageBlobs[i]
+              if (page) pages.set(name, page)
+            })
+            return bmfontBitmapFont(node.name, v.descriptorBytes, pages)
+          }}
+        />
 
         <KvBlock title="Font">
           <KvRow k="Face" v={v.parsed.info.face} />
@@ -4512,63 +4519,6 @@ function BmfontPreview({
   )
 }
 
-/** Page file names are matched by base name, ignoring case (text descriptors may include a folder). */
-function bmfontPageKey(name: string): string {
-  return name.replace(/\\/g, "/").split("/").pop()!.toLowerCase()
-}
-
-/**
- * Walk the archive tree to find sibling files of the `.fnt` whose
- * names match the `pages[]` filenames. When the user dropped a
- * whole directory the siblings live in the same parent node; for
- * a standalone `.fnt` upload there are no siblings and we return
- * an empty map (the manual-load picker handles that case).
- */
-async function resolveBmfontPages(
-  node: Node,
-  root: Node | null,
-  parsed: ParsedBmFont,
-): Promise<Map<string, Blob>> {
-  const out = new Map<string, Blob>()
-  if (!root) return out
-  const slash = node.id.lastIndexOf("/")
-  if (slash <= 0) return out
-  const parentId = node.id.slice(0, slash)
-  const findById = async (n: Node, target: string): Promise<Node | null> => {
-    if (n.id === target) return n
-    if (!target.startsWith(n.id + "/") && n.id !== "") return null
-    let cur: Node = n
-    while (cur.id !== target) {
-      if (!cur.getChildren) return null
-      const kids = cur._children ?? (cur._children = await cur.getChildren())
-      let next: Node | null = null
-      for (const k of kids) {
-        if (k.id === target || target.startsWith(k.id + "/")) {
-          if (!next || k.id.length > next.id.length) next = k
-        }
-      }
-      if (!next) return null
-      cur = next
-    }
-    return cur
-  }
-  const parent = await findById(root, parentId)
-  if (!parent || !parent.getChildren) return out
-  const siblings =
-    parent._children ?? (parent._children = await parent.getChildren())
-  const wanted = new Set(parsed.pages.map(bmfontPageKey))
-  for (const k of siblings) {
-    if (k.blob && wanted.has(bmfontPageKey(k.name))) {
-      try {
-        out.set(bmfontPageKey(k.name), await k.blob())
-      } catch {
-        /* ignore */
-      }
-    }
-  }
-  return out
-}
-
 /**
  * Load an `<img>` from a URL and resolve once `decode()` finishes.
  * Reused for both auto-resolved and manually-loaded page atlases.
@@ -4656,7 +4606,7 @@ function BmfontSampleSection({
         rows={3}
         className="w-full resize-y rounded-md border bg-background p-2 font-mono text-xs"
       />
-      <div className="overflow-auto rounded-md border bg-card p-3">
+      <div className="overflow-auto rounded-md border bg-[#0a0a0a] p-3">
         <canvas
           ref={canvasRef}
           className="block max-w-full"
