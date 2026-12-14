@@ -147,9 +147,10 @@ export function readTxd(bytes: Uint8Array): Ps2Texture[] {
  * on row ten. Metrics are inferred from ink bounds. The display faces
  * alias both cases to the same alphabet, unlike the sans and script.
  */
-export function displayFont(image: RgbaImage, face: 'iii' | 'vc-display' | 'vc-sans' | 'vc-script' = 'iii'): BitmapFont {
+export function displayFont(image: RgbaImage, face: 'iii' | 'vc-display' | 'vc-sans' | 'vc-script' = 'iii') {
 	if (image.width !== 512 || image.height !== 512) throw new Error('Expected GTA III font1 atlas');
 	const glyphs: BitmapFont['glyphs'] = [];
+	const placements = new Map<number, { page: number; x: number; y: number }>();
 	const display = face === 'iii' || face === 'vc-display';
 	// Vice City packs its HUD numerals and display capitals at the
 	// bottom of font1. The upper cells are an unrelated mixed-case face.
@@ -167,11 +168,20 @@ export function displayFont(image: RgbaImage, face: 'iii' | 'vc-display' | 'vc-s
 		}
 		const glyph = trimGlyph({ codepoints: display && cp >= 65 ? [cp, cp + 32] : [cp], advance: 10,
 			x: 0, y: 0, width: 32, height: 40, coverage });
+		const x = left + glyph.x, y = top + glyph.y;
+		placements.set(glyphs.length, { page: 0, x, y });
+		// Threshold only to locate the ink. Retain the actual antialiasing
+		// inside those bounds for samples, BMFont pages and outline tracing.
+		for (let row = 0; row < glyph.height; row++) {
+			for (let col = 0; col < glyph.width; col++) {
+				glyph.coverage[row * glyph.width + col] = image.data[((y + row) * image.width + x + col) * 4 + 3];
+			}
+		}
 		glyph.x = 0;
 		if (glyph.width) glyph.advance = glyph.width + 1;
 		glyphs.push(glyph);
 	}
 	const family = { iii: 'GTA III PS2 Display', 'vc-display': 'Vice City PS2 Display',
 		'vc-sans': 'Vice City PS2 Sans', 'vc-script': 'Vice City PS2 Script' }[face];
-	return { family, emSize: 32, base: 32, lineHeight: 40, glyphs };
+	return { family, emSize: 32, base: 32, lineHeight: 40, glyphs, placements };
 }
