@@ -1,5 +1,11 @@
 # @tootallnate/bitmap-font
 
+## 0.2.0
+
+### Minor Changes
+
+- d834c153: Build BMFont descriptors for glyphs already laid out on existing atlas pages.
+
 ## 0.1.0
 
 ### Minor Changes

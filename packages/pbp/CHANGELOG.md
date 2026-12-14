@@ -1,5 +1,12 @@
 # @tootallnate/pbp
 
+## 0.1.1
+
+### Patch Changes
+
+- Updated dependencies [2451f842]
+  - @tootallnate/iso9660@0.2.0
+
 ## 0.1.0
 
 ### Minor Changes
