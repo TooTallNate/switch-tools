@@ -219,9 +219,27 @@ export function bitmapFontToBmfont(font: BitmapFont, name: string = font.family)
 		}
 	}
 
+	const pageNames = images.map((_, i) => `${stem}_${i}.png`);
+	const descriptor = bitmapFontDescriptor({ ...font, glyphs }, width, height, pageNames, place, GAP);
+	const files = new Map<string, Uint8Array>();
+	files.set(`${stem}.fnt`, new TextEncoder().encode(writeBmfontText(descriptor)));
+	images.forEach((img, i) => files.set(pageNames[i]!, encodePng(img)));
+	return { descriptor, files };
+}
+
+/** Describe existing atlas pages without repacking them. Placements are
+ * keyed by glyph index and refer to the top-left of the coverage bitmap. */
+export function bitmapFontDescriptor(
+	font: BitmapFont,
+	width: number,
+	height: number,
+	pageNames: string[],
+	place: ReadonlyMap<number, { page: number; x: number; y: number }>,
+	gap = 0,
+): ParsedBmFont {
 	const chars: BmfChar[] = [];
 	const seen = new Set<number>();
-	glyphs.forEach((g, i) => {
+	font.glyphs.forEach((g, i) => {
 		const at = place.get(i);
 		for (const id of g.codepoints) {
 			if (seen.has(id)) continue;
@@ -242,8 +260,7 @@ export function bitmapFontToBmfont(font: BitmapFont, name: string = font.family)
 	});
 	chars.sort((a, b) => a.id - b.id);
 
-	const pageNames = images.map((_, i) => `${stem}_${i}.png`);
-	const descriptor: ParsedBmFont = {
+	return {
 		version: 3,
 		info: {
 			fontSize: Math.round(font.emSize),
@@ -252,7 +269,7 @@ export function bitmapFontToBmfont(font: BitmapFont, name: string = font.family)
 			stretchH: 100,
 			aa: 1,
 			padding: { up: 0, right: 0, down: 0, left: 0 },
-			spacing: { horizontal: GAP, vertical: GAP },
+			spacing: { horizontal: gap, vertical: gap },
 			outline: 0,
 			face: font.family,
 		},
@@ -261,7 +278,7 @@ export function bitmapFontToBmfont(font: BitmapFont, name: string = font.family)
 			base: font.base,
 			scaleW: width,
 			scaleH: height,
-			pages: images.length,
+			pages: pageNames.length,
 			flags: { packed: false },
 			alphaChnl: 0,
 			redChnl: 4,
@@ -272,10 +289,6 @@ export function bitmapFontToBmfont(font: BitmapFont, name: string = font.family)
 		chars,
 		kernings: (font.kerning ?? []).map((k) => ({ ...k })),
 	};
-	const files = new Map<string, Uint8Array>();
-	files.set(`${stem}.fnt`, new TextEncoder().encode(writeBmfontText(descriptor)));
-	images.forEach((img, i) => files.set(pageNames[i]!, encodePng(img)));
-	return { descriptor, files };
 }
 
 /** {@link bitmapFontToBmfont}, zipped. */

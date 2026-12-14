@@ -21,6 +21,7 @@ export { area, traceCoverage, type TraceContour, type TraceMode, type TraceOptio
 export { bitmapFontToTtf, type TtfOptions } from './ttf.js';
 export {
 	bitmapFontToBmfont,
+	bitmapFontDescriptor,
 	bitmapFontToBmfontZip,
 	bmfontToBitmapFont,
 	isZip,
