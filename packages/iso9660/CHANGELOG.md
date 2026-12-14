@@ -1,5 +1,11 @@
 # @tootallnate/iso9660
 
+## 0.2.0
+
+### Minor Changes
+
+- 2451f842: Open a volume and read individual ISO 9660 directories on demand.
+
 ## 0.1.0
 
 ### Minor Changes
